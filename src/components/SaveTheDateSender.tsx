@@ -306,6 +306,7 @@ export default function SaveTheDateSender() {
   const [authError, setAuthError] = useState('');
   const [verifying, setVerifying] = useState(false);
 
+  const [emailProvider, setEmailProvider] = useState<'gmail' | 'resend' | 'none'>('none');
   const [emailConfigured, setEmailConfigured] = useState(true);
   const [fromEmail, setFromEmail] = useState('');
   const [isTestSender, setIsTestSender] = useState(false);
@@ -338,6 +339,12 @@ export default function SaveTheDateSender() {
 
   const [confirmingBulk, setConfirmingBulk] = useState(false);
   const [sendingBulk, setSendingBulk] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{
+    processed: number;
+    total: number;
+    sent: number;
+    failed: number;
+  } | null>(null);
   const [bulkError, setBulkError] = useState('');
   const [deliverySummary, setDeliverySummary] = useState<{
     sentCount: number;
@@ -404,6 +411,9 @@ export default function SaveTheDateSender() {
         return;
       }
 
+      setEmailProvider(
+        data.emailProvider === 'gmail' || data.emailProvider === 'resend' ? data.emailProvider : 'none'
+      );
       setEmailConfigured(Boolean(data.emailConfigured));
       setFromEmail(data.fromEmail || '');
       setIsTestSender(Boolean(data.isTestSender));
@@ -623,41 +633,91 @@ export default function SaveTheDateSender() {
     }
   };
 
-  const handleSendBulk = async () => {
+  const sendRecipientBatches = async (
+    targetList: Array<{ name: string; email: string; partySize: number }>
+  ) => {
     setConfirmingBulk(false);
     setBulkError('');
     setDeliverySummary(null);
     setSendingBulk(true);
 
+    const BATCH_SIZE = 15;
+    const allResults: DeliveryResult[] = [];
+    let totalSent = 0;
+    let totalFailed = 0;
+
+    setBulkProgress({ processed: 0, total: targetList.length, sent: 0, failed: 0 });
+
     try {
-      const res = await fetch('/api/save-the-dates/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          passcode,
-          recipients: recipients.map(({ name, email, partySize }) => ({ name, email, partySize })),
-          subject,
-          message,
-          websiteUrl,
-          availabilityDeadline,
-        }),
-      });
-      const data = await res.json();
+      for (let start = 0; start < targetList.length; start += BATCH_SIZE) {
+        const chunk = targetList.slice(start, start + BATCH_SIZE);
+        const res = await fetch('/api/save-the-dates/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            passcode,
+            recipients: chunk,
+            subject,
+            message,
+            websiteUrl,
+            availabilityDeadline,
+          }),
+        });
+        const data = await res.json();
 
-      if (!res.ok) {
-        setBulkError(data.message || 'Failed to send Save the Date emails.');
-        return;
+        if (!res.ok) {
+          setBulkError(data.message || 'Failed to send Save the Date emails.');
+          break;
+        }
+
+        const chunkResults: DeliveryResult[] = Array.isArray(data.results) ? data.results : [];
+        allResults.push(...chunkResults);
+        totalSent += data.sentCount ?? chunkResults.filter((r) => r.status === 'sent').length;
+        totalFailed += data.failedCount ?? chunkResults.filter((r) => r.status === 'failed').length;
+
+        setBulkProgress({
+          processed: Math.min(start + chunk.length, targetList.length),
+          total: targetList.length,
+          sent: totalSent,
+          failed: totalFailed,
+        });
+
+        setDeliverySummary({
+          sentCount: totalSent,
+          failedCount: totalFailed,
+          results: [...allResults],
+        });
+
+        // Brief pause between batches to stay smooth with Gmail SMTP limits
+        if (start + BATCH_SIZE < targetList.length) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
       }
-
-      setDeliverySummary({
-        sentCount: data.sentCount ?? 0,
-        failedCount: data.failedCount ?? 0,
-        results: data.results ?? [],
-      });
     } catch {
-      setBulkError('Network error while sending Save the Date emails.');
+      setBulkError('Network error while sending Save the Date emails. Check the summary below for sent vs. unsent guests.');
     } finally {
       setSendingBulk(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleSendBulk = async () => {
+    await sendRecipientBatches(
+      recipients.map(({ name, email, partySize }) => ({ name, email, partySize }))
+    );
+  };
+
+  const handleRetryFailed = async () => {
+    if (!deliverySummary) return;
+    const failedEmails = new Set(
+      deliverySummary.results.filter((r) => r.status === 'failed').map((r) => r.email.toLowerCase())
+    );
+    const retryList = recipients
+      .filter((r) => failedEmails.has(r.email.toLowerCase()))
+      .map(({ name, email, partySize }) => ({ name, email, partySize }));
+
+    if (retryList.length > 0) {
+      await sendRecipientBatches(retryList);
     }
   };
 
@@ -721,16 +781,28 @@ export default function SaveTheDateSender() {
           </p>
         </div>
 
-        {/* Configuration Notice */}
+        {/* Configuration Notice / Active Sender Banner */}
+        {emailConfigured && !isTestSender && (
+          <div className="col-span-full mb-10 p-5 md:p-6 bg-cream border-2 border-ink flex items-center gap-4">
+            <CheckCircle2 className="text-green-700 shrink-0" size={22} />
+            <div className="font-sans text-sm md:text-base text-ink/90 leading-relaxed">
+              <span className="font-bold text-ink">
+                Ready to send via {emailProvider === 'gmail' ? 'Gmail' : 'Resend'}:
+              </span>{' '}
+              <span className="font-medium text-burgundy">{fromEmail}</span>
+            </div>
+          </div>
+        )}
+
         {(!emailConfigured || isTestSender) && (
           <div className="col-span-full mb-12 p-6 md:p-8 bg-cream border-2 border-ink flex items-start gap-4">
             <AlertCircle className="text-burgundy shrink-0 mt-1" size={22} />
             <div className="font-sans text-sm md:text-base text-ink/85 leading-relaxed space-y-1">
               {!emailConfigured ? (
                 <>
-                  <p className="font-bold text-burgundy">Email sending key not configured yet (`RESEND_API_KEY`)</p>
+                  <p className="font-bold text-burgundy">Email sending is not configured yet</p>
                   <p>
-                    You can upload and organize your guest list and preview your Save the Date card here anytime. To actually send emails, add your <code className="bg-ink text-white px-1.5 py-0.5 text-xs">RESEND_API_KEY</code> in AI Studio&apos;s Secrets panel.
+                    To send from Gmail, add <code className="bg-ink text-white px-1.5 py-0.5 text-xs">GMAIL_USER</code> and <code className="bg-ink text-white px-1.5 py-0.5 text-xs">GMAIL_APP_PASSWORD</code> in your Render Environment Variables (or add <code className="bg-ink text-white px-1.5 py-0.5 text-xs">RESEND_API_KEY</code>).
                   </p>
                 </>
               ) : (
@@ -739,7 +811,7 @@ export default function SaveTheDateSender() {
                     Currently using Resend&apos;s test sender ({fromEmail})
                   </p>
                   <p>
-                    Resend restricts <code className="bg-ink text-white px-1.5 py-0.5 text-xs">onboarding@resend.dev</code> so it can only deliver to your own Resend account email. To email all your guests, verify a domain in Resend and set <code className="bg-ink text-white px-1.5 py-0.5 text-xs">RESEND_FROM_EMAIL</code> in Secrets.
+                    Resend restricts <code className="bg-ink text-white px-1.5 py-0.5 text-xs">onboarding@resend.dev</code> to your own email only. Add <code className="bg-ink text-white px-1.5 py-0.5 text-xs">GMAIL_USER</code> and <code className="bg-ink text-white px-1.5 py-0.5 text-xs">GMAIL_APP_PASSWORD</code> in Render Environment Variables to send directly from your Gmail to all guests.
                   </p>
                 </>
               )}
@@ -1120,7 +1192,8 @@ export default function SaveTheDateSender() {
               </button>
               {!emailConfigured && (
                 <p className="text-xs text-white/80">
-                  Disabled: <code className="bg-black/30 px-1.5 py-0.5">RESEND_API_KEY</code> is not set in AI Studio Secrets yet.
+                  Disabled: Add <code className="bg-black/30 px-1.5 py-0.5">GMAIL_USER</code> and{' '}
+                  <code className="bg-black/30 px-1.5 py-0.5">GMAIL_APP_PASSWORD</code> in Render Environment Variables to enable sending.
                 </p>
               )}
               {testStatus && (
@@ -1137,10 +1210,12 @@ export default function SaveTheDateSender() {
                   type="button"
                   disabled={recipients.length === 0 || sendingBulk || !emailConfigured}
                   onClick={() => setConfirmingBulk(true)}
-                  className="w-full py-4 bg-gold text-ink text-xs font-display font-black uppercase tracking-[0.4em] hover:bg-white transition-colors flex items-center justify-center gap-3 disabled:opacity-40"
+                  className="w-full py-4 bg-gold text-ink text-xs font-display font-black uppercase tracking-[0.35em] hover:bg-white transition-colors flex items-center justify-center gap-3 disabled:opacity-40"
                 >
                   <Send size={16} />
-                  {sendingBulk
+                  {sendingBulk && bulkProgress
+                    ? `Sending ${bulkProgress.processed} of ${bulkProgress.total} (${bulkProgress.sent} sent)...`
+                    : sendingBulk
                     ? `Sending to ${recipients.length} Guests...`
                     : `Send Save the Dates (${recipients.length})`}
                 </button>
@@ -1149,7 +1224,7 @@ export default function SaveTheDateSender() {
                   <p className="text-sm leading-relaxed">
                     Ready to send Save the Date emails to{' '}
                     <strong className="text-gold">{recipients.length}</strong> recipient
-                    {recipients.length === 1 ? '' : 's'}?
+                    {recipients.length === 1 ? '' : 's'} in safe batches of 15? Keep this tab open until sending completes.
                   </p>
                   <div className="flex flex-wrap gap-3">
                     <button
@@ -1170,17 +1245,47 @@ export default function SaveTheDateSender() {
                 </div>
               )}
 
+              {sendingBulk && bulkProgress && (
+                <div className="bg-black/25 border border-gold/60 p-4 space-y-2">
+                  <div className="flex justify-between text-xs font-semibold text-gold">
+                    <span>Sending automatically in batches of 15...</span>
+                    <span className="tabular-nums">
+                      {bulkProgress.processed} / {bulkProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-white/20 overflow-hidden">
+                    <div
+                      className="h-full bg-gold transition-all duration-300"
+                      style={{
+                        width: `${Math.round((bulkProgress.processed / Math.max(1, bulkProgress.total)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {bulkError && (
                 <p className="text-sm bg-black/30 p-3 border border-gold text-white">{bulkError}</p>
               )}
 
               {deliverySummary && (
                 <div className="bg-white text-ink p-5 border-2 border-ink space-y-3">
-                  <div className="flex items-center gap-2 font-bold text-base">
-                    <CheckCircle2 size={18} className="text-burgundy" />
-                    <span>
-                      Sent: {deliverySummary.sentCount} | Failed: {deliverySummary.failedCount}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-bold text-base">
+                      <CheckCircle2 size={18} className="text-burgundy" />
+                      <span>
+                        Sent: {deliverySummary.sentCount} | Failed: {deliverySummary.failedCount}
+                      </span>
+                    </div>
+                    {deliverySummary.failedCount > 0 && !sendingBulk && (
+                      <button
+                        type="button"
+                        onClick={handleRetryFailed}
+                        className="px-3 py-1.5 bg-burgundy text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-ink transition-colors cursor-pointer"
+                      >
+                        Retry Failed ({deliverySummary.failedCount})
+                      </button>
+                    )}
                   </div>
                   <div className="max-h-48 overflow-y-auto divide-y divide-ink/10 text-xs">
                     {deliverySummary.results.map((r, idx) => (

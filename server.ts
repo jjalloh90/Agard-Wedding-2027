@@ -4,6 +4,7 @@ import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
 import { Resend } from "resend";
+import nodemailer, { type Transporter } from "nodemailer";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -12,6 +13,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 let resend: Resend | null = null;
+let gmailTransporter: Transporter | null = null;
+let gmailTransporterKey = "";
 
 function getResend() {
   if (!resend) {
@@ -25,6 +28,147 @@ function getResend() {
 }
 
 const DEFAULT_FROM_EMAIL = "Jenneba & Troy <onboarding@resend.dev>";
+
+function getEmailConfig(): {
+  provider: "gmail" | "resend" | "none";
+  configured: boolean;
+  fromEmail: string;
+  replyTo: string;
+  isTestSender: boolean;
+} {
+  const gmailUser = (process.env.GMAIL_USER || "").trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || "").replace(/\s+/g, "");
+
+  if (gmailUser && gmailPass) {
+    const senderName = (process.env.GMAIL_FROM_NAME || "Jenneba & Troy").trim();
+    return {
+      provider: "gmail",
+      configured: true,
+      fromEmail: `${senderName} <${gmailUser}>`,
+      replyTo: gmailUser,
+      isTestSender: false,
+    };
+  }
+
+  if (process.env.RESEND_API_KEY) {
+    const fromEmail = (process.env.RESEND_FROM_EMAIL || DEFAULT_FROM_EMAIL).trim();
+    return {
+      provider: "resend",
+      configured: true,
+      fromEmail,
+      replyTo: "tjagard90@gmail.com",
+      isTestSender: fromEmail.includes("onboarding@resend.dev"),
+    };
+  }
+
+  return {
+    provider: "none",
+    configured: false,
+    fromEmail: "",
+    replyTo: "tjagard90@gmail.com",
+    isTestSender: false,
+  };
+}
+
+function getGmailTransporter(): Transporter {
+  const gmailUser = (process.env.GMAIL_USER || "").trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || "").replace(/\s+/g, "");
+  const key = `${gmailUser}:${gmailPass.length}`;
+
+  if (!gmailTransporter || gmailTransporterKey !== key) {
+    gmailTransporter = nodemailer.createTransport({
+      service: "gmail",
+      pool: true,
+      maxConnections: 3,
+      maxMessages: 100,
+      auth: {
+        user: gmailUser,
+        pass: gmailPass,
+      },
+    });
+    gmailTransporterKey = key;
+  }
+
+  return gmailTransporter;
+}
+
+async function sendWeddingEmail(params: {
+  to: string;
+  subject: string;
+  html: string;
+  replyTo?: string;
+  flyerBuffer?: Buffer | null;
+}): Promise<{ ok: boolean; error?: string }> {
+  const config = getEmailConfig();
+
+  if (!config.configured) {
+    return {
+      ok: false,
+      error: "Email is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD (or RESEND_API_KEY) in Environment Variables.",
+    };
+  }
+
+  if (config.provider === "gmail") {
+    try {
+      const transporter = getGmailTransporter();
+      await transporter.sendMail({
+        from: config.fromEmail,
+        to: params.to,
+        replyTo: params.replyTo || config.replyTo,
+        subject: params.subject,
+        html: params.html,
+        attachments: params.flyerBuffer
+          ? [
+              {
+                filename: "save-the-date-flyer.jpg",
+                content: params.flyerBuffer,
+                contentType: "image/jpeg",
+                cid: "save-the-date-flyer",
+                contentDisposition: "inline",
+              },
+            ]
+          : undefined,
+      });
+      return { ok: true };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Gmail failed to send message.";
+      return { ok: false, error: message };
+    }
+  }
+
+  try {
+    const resendClient = getResend();
+    const response = await resendClient.emails.send({
+      from: config.fromEmail,
+      to: params.to,
+      replyTo: params.replyTo || config.replyTo,
+      subject: params.subject,
+      html: params.html,
+      attachments: params.flyerBuffer
+        ? [
+            {
+              content: params.flyerBuffer,
+              filename: "save-the-date-flyer.jpg",
+              contentType: "image/jpeg",
+              contentId: "save-the-date-flyer",
+            },
+          ]
+        : undefined,
+    });
+
+    if (response.error) {
+      return {
+        ok: false,
+        error: response.error.message || "Email provider rejected the message.",
+      };
+    }
+
+    return { ok: true };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to send email.";
+    return { ok: false, error: message };
+  }
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -443,21 +587,21 @@ async function startServer() {
 
   app.use(express.json({ limit: "2mb" }));
 
-  // Verify Save the Date admin passcode & return Resend configuration status
+  // Verify Save the Date admin passcode & return email configuration status
   app.post("/api/save-the-dates/verify", (req, res) => {
     const { passcode } = req.body ?? {};
     if (typeof passcode !== "string" || passcode.trim().toLowerCase() !== getAdminPasscode().toLowerCase()) {
       return res.status(401).json({ success: false, message: "Incorrect clearance key." });
     }
 
-    const fromEmail = process.env.RESEND_FROM_EMAIL || DEFAULT_FROM_EMAIL;
-    const isTestSender = fromEmail.includes("onboarding@resend.dev");
+    const emailConfig = getEmailConfig();
 
     return res.status(200).json({
       success: true,
-      emailConfigured: Boolean(process.env.RESEND_API_KEY),
-      fromEmail,
-      isTestSender,
+      emailProvider: emailConfig.provider,
+      emailConfigured: emailConfig.configured,
+      fromEmail: emailConfig.fromEmail,
+      isTestSender: emailConfig.isTestSender,
     });
   });
 
@@ -602,8 +746,8 @@ async function startServer() {
     }
 
     // Optional non-blocking notification email to couple
-    if (process.env.RESEND_API_KEY) {
-      const notifyEmail = process.env.NOTIFY_EMAIL || "tjagard90@gmail.com";
+    if (getEmailConfig().configured) {
+      const notifyEmail = process.env.NOTIFY_EMAIL || process.env.GMAIL_USER || "tjagard90@gmail.com";
       const statusLabels: Record<AvailabilityStatus, string> = {
         yes: "Yes, Available (Sept 11, 2027)",
         maybe: "Not Sure Yet",
@@ -623,9 +767,7 @@ async function startServer() {
           : `<p><strong>Response:</strong> ${escapeHtml(statusLabels[resolvedStatus])} (${resolvedPartySize} ${resolvedPartySize === 1 ? "guest" : "guests"})</p>`;
 
       try {
-        const resendClient = getResend();
-        await resendClient.emails.send({
-          from: process.env.RESEND_FROM_EMAIL || DEFAULT_FROM_EMAIL,
+        await sendWeddingEmail({
           to: notifyEmail,
           subject: `Availability Check: ${cleanName} (${availableCount}/${resolvedPartySize} Available)`,
           html: `<div style="font-family: Arial, sans-serif; color: #111; line-height: 1.6;">
@@ -655,10 +797,11 @@ async function startServer() {
       return res.status(401).json({ success: false, message: "Unauthorized: Invalid clearance key." });
     }
 
-    if (!process.env.RESEND_API_KEY) {
+    const emailConfig = getEmailConfig();
+    if (!emailConfig.configured) {
       return res.status(400).json({
         success: false,
-        message: "RESEND_API_KEY is not configured. Add it in your AI Studio Secrets panel before sending emails.",
+        message: "Email sending is not configured yet. Add GMAIL_USER and GMAIL_APP_PASSWORD (or RESEND_API_KEY) in your Environment Variables.",
       });
     }
 
@@ -685,19 +828,7 @@ async function startServer() {
         ? availabilityDeadline.trim().slice(0, 80)
         : "January 31, 2027";
 
-    const fromEmail = process.env.RESEND_FROM_EMAIL || DEFAULT_FROM_EMAIL;
-    const resendClient = getResend();
     const flyerBuffer = getSaveTheDateFlyerBuffer();
-    const attachments = flyerBuffer
-      ? [
-          {
-            content: flyerBuffer,
-            filename: "save-the-date-flyer.jpg",
-            contentType: "image/jpeg",
-            contentId: "save-the-date-flyer",
-          },
-        ]
-      : undefined;
 
     const results: Array<{ email: string; name: string; status: "sent" | "failed"; error?: string }> = [];
 
@@ -750,42 +881,36 @@ async function startServer() {
     for (let i = 0; i < dedupedRecipients.length; i++) {
       const { email, name, partySize } = dedupedRecipients[i];
 
-      try {
-        const response = await resendClient.emails.send({
-          from: fromEmail,
-          to: email,
-          replyTo: "tjagard90@gmail.com",
-          subject: cleanSubject,
-          html: buildSaveTheDateHtml({
-            guestName: name,
-            guestEmail: email,
-            partySize,
-            message: cleanMessage,
-            websiteUrl: cleanWebsiteUrl,
-            hasFlyer: Boolean(flyerBuffer),
-            availabilityDeadline: cleanDeadline,
-          }),
-          attachments,
-        });
+      const sendOutcome = await sendWeddingEmail({
+        to: email,
+        replyTo: emailConfig.replyTo,
+        subject: cleanSubject,
+        html: buildSaveTheDateHtml({
+          guestName: name,
+          guestEmail: email,
+          partySize,
+          message: cleanMessage,
+          websiteUrl: cleanWebsiteUrl,
+          hasFlyer: Boolean(flyerBuffer),
+          availabilityDeadline: cleanDeadline,
+        }),
+        flyerBuffer,
+      });
 
-        if (response.error) {
-          results.push({
-            email,
-            name,
-            status: "failed",
-            error: response.error.message || "Email provider rejected the message.",
-          });
-        } else {
-          results.push({ email, name, status: "sent" });
-        }
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : "Failed to send email";
-        results.push({ email, name, status: "failed", error: errMsg });
+      if (sendOutcome.ok) {
+        results.push({ email, name, status: "sent" });
+      } else {
+        results.push({
+          email,
+          name,
+          status: "failed",
+          error: sendOutcome.error,
+        });
       }
 
-      // Respect Resend rate limits between requests when sending to multiple guests
+      // Pace sends gently to stay well within Gmail / Resend rate limits
       if (i < dedupedRecipients.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await new Promise((resolve) => setTimeout(resolve, emailConfig.provider === "gmail" ? 350 : 250));
       }
     }
 
@@ -806,12 +931,10 @@ async function startServer() {
 
     try {
       // 1. Send confirmation email if attending
-      if (attending === 'yes' && email && process.env.RESEND_API_KEY) {
-        const resendClient = getResend();
-        await resendClient.emails.send({
-          from: process.env.RESEND_FROM_EMAIL || DEFAULT_FROM_EMAIL,
+      if (attending === 'yes' && email && getEmailConfig().configured) {
+        await sendWeddingEmail({
           to: email,
-          replyTo: "tjagard90@gmail.com",
+          replyTo: getEmailConfig().replyTo,
           subject: "RSVP Confirmation: Jenneba & Troy's Wedding",
           html: `<!DOCTYPE html>
 <html lang="en">
