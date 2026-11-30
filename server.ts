@@ -310,6 +310,50 @@ function normalizeAvailabilityRecord(raw: Partial<AvailabilityRecord>): Availabi
 }
 
 const AVAILABILITY_FILE = path.join(process.cwd(), "data", "availability-responses.json");
+const INVITED_PARTIES_FILE = path.join(process.cwd(), "data", "invited-parties.json");
+
+interface InvitedPartyRecord {
+  name: string;
+  partySize: number;
+  updatedAt: string;
+}
+
+function readInvitedParties(): Record<string, InvitedPartyRecord> {
+  try {
+    if (!fs.existsSync(INVITED_PARTIES_FILE)) {
+      return {};
+    }
+    const raw = fs.readFileSync(INVITED_PARTIES_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    console.error("Failed to read invited parties:", err);
+    return {};
+  }
+}
+
+function saveInvitedParties(entries: Array<{ email: string; name: string; partySize: number }>): void {
+  try {
+    const dir = path.dirname(INVITED_PARTIES_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const existing = readInvitedParties();
+    const now = new Date().toISOString();
+    for (const entry of entries) {
+      const key = entry.email.trim().toLowerCase();
+      if (!key) continue;
+      existing[key] = {
+        name: entry.name.trim(),
+        partySize: Math.max(1, Math.min(12, Math.round(entry.partySize || 1))),
+        updatedAt: now,
+      };
+    }
+    fs.writeFileSync(INVITED_PARTIES_FILE, JSON.stringify(existing, null, 2), "utf8");
+  } catch (err) {
+    console.error("Failed to save invited parties:", err);
+  }
+}
 
 function readAvailabilityResponses(): AvailabilityRecord[] {
   try {
@@ -373,7 +417,7 @@ function buildSaveTheDateHtml({
     const params = new URLSearchParams({ response: choice });
     if (cleanName) params.set("name", cleanName);
     if (cleanEmail) params.set("email", cleanEmail);
-    if (resolvedPartySize > 1) params.set("party", String(resolvedPartySize));
+    params.set("party", String(resolvedPartySize));
     params.set("deadline", cleanDeadline);
     return escapeHtml(`${normalizedBaseUrl}/availability?${params.toString()}`);
   };
@@ -532,9 +576,9 @@ function buildSaveTheDateHtml({
                       }
                       <p style="margin: 0 0 18px 0; font-family: Arial, sans-serif; font-size: 14px; line-height: 1.5; color: #444444;">
                         ${
-                          isMultiPersonParty
-                            ? "Responding for more than one person? Tap an option below to confirm availability for each person in your party (formal invitation &amp; RSVP to follow):"
-                            : "Tap an option below so we can get an early headcount&mdash;if you are responding for a couple or household, you can add each person on the next screen (formal invitation &amp; RSVP to follow):"
+                          resolvedPartySize > 1
+                            ? `We have reserved ${resolvedPartySize} seats for your party. Tap an option below to confirm availability for each invited guest (formal invitation &amp; RSVP to follow):`
+                            : "Tap an option below so we can get an early headcount for your seat (formal invitation &amp; RSVP to follow):"
                         }
                       </p>
 
@@ -650,9 +694,26 @@ async function startServer() {
     return res.status(200).json({ success: true, responses, counts });
   });
 
-  // Public endpoint for guest quick availability submission (supports single guests & multi-person parties)
+  // Lookup reserved party size for an invited email (used to enforce seat limits on /availability)
+  app.get("/api/availability/party", (req, res) => {
+    const rawEmail = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
+    if (!rawEmail) {
+      return res.status(200).json({ found: false });
+    }
+    const invited = readInvitedParties()[rawEmail];
+    if (!invited) {
+      return res.status(200).json({ found: false });
+    }
+    return res.status(200).json({
+      found: true,
+      partySize: invited.partySize,
+      name: invited.name,
+    });
+  });
+
+  // Public endpoint for guest quick availability submission (strictly capped to invited seat count)
   app.post("/api/availability", async (req, res) => {
-    const { name, email, status, note, partySize, partyMembers } = req.body ?? {};
+    const { name, email, status, note, partySize, allowedPartySize, partyMembers } = req.body ?? {};
 
     const cleanEmail = typeof email === "string" ? email.trim().slice(0, 160) : "";
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -662,22 +723,38 @@ async function startServer() {
 
     const cleanNote = typeof note === "string" ? note.trim().slice(0, 500) : "";
 
+    // Enforce server-recorded invited party size when available, otherwise link's allowedPartySize
+    const invitedParty = cleanEmail ? readInvitedParties()[cleanEmail.toLowerCase()] : undefined;
+    const maxAllowedSeats = invitedParty
+      ? invitedParty.partySize
+      : typeof allowedPartySize === "number" && Number.isFinite(allowedPartySize) && allowedPartySize >= 1
+      ? Math.min(12, Math.round(allowedPartySize))
+      : undefined;
+
     let normalizedMembers: PartyMemberAvailability[] | undefined;
     if (Array.isArray(partyMembers) && partyMembers.length > 0) {
+      if (maxAllowedSeats !== undefined && partyMembers.length > maxAllowedSeats) {
+        return res.status(400).json({
+          success: false,
+          message: `Your invitation is reserved for ${maxAllowedSeats} ${
+            maxAllowedSeats === 1 ? "guest" : "guests"
+          }. Due to venue capacity, we are unable to accommodate additional plus-ones.`,
+        });
+      }
       normalizedMembers = [];
-      for (const rawMember of partyMembers.slice(0, 12)) {
+      for (const rawMember of partyMembers.slice(0, maxAllowedSeats ?? 12)) {
         const mName = typeof rawMember?.name === "string" ? rawMember.name.trim().slice(0, 100) : "";
         const mStatus = rawMember?.status;
         if (!mName) {
           return res.status(400).json({
             success: false,
-            message: "Please enter a name for each person in your party.",
+            message: "Please enter a name for each invited guest in your party.",
           });
         }
         if (mStatus !== "yes" && mStatus !== "maybe" && mStatus !== "no") {
           return res.status(400).json({
             success: false,
-            message: "Please select an availability option for each person in your party.",
+            message: "Please select an availability option for each invited guest in your party.",
           });
         }
         normalizedMembers.push({ name: mName, status: mStatus });
@@ -898,6 +975,9 @@ async function startServer() {
       }
     }
 
+    // Save invited seat count per email so /availability can enforce party limits server-side
+    saveInvitedParties(dedupedRecipients);
+
     for (let i = 0; i < dedupedRecipients.length; i++) {
       const { email, name, partySize } = dedupedRecipients[i];
 
@@ -907,7 +987,7 @@ async function startServer() {
       const availabilityParams = new URLSearchParams({ response: "yes" });
       if (name) availabilityParams.set("name", name);
       if (email) availabilityParams.set("email", email);
-      if (partySize > 1) availabilityParams.set("party", String(partySize));
+      availabilityParams.set("party", String(partySize));
       if (cleanDeadline) availabilityParams.set("deadline", cleanDeadline);
       const plainTextBody = [
         "SAVE THE DATE",

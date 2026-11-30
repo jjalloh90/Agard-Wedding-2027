@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Check,
@@ -8,8 +8,6 @@ import {
   Calendar,
   MapPin,
   ArrowRight,
-  Plus,
-  Trash2,
   Users,
 } from 'lucide-react';
 
@@ -30,7 +28,7 @@ const STATUS_OPTIONS: Array<{
   {
     value: 'yes',
     shortLabel: 'Available',
-    label: "Yes, Available",
+    label: 'Yes, Available',
     icon: Check,
   },
   {
@@ -53,10 +51,7 @@ function buildInitialMembers(
   initialStatus: AvailabilityStatus
 ): PartyMemberRow[] {
   const parsedPartySize = rawParty ? parseInt(rawParty, 10) : NaN;
-  const targetSize =
-    Number.isFinite(parsedPartySize) && parsedPartySize >= 1
-      ? Math.min(12, parsedPartySize)
-      : 1;
+  const hasExplicitPartySize = Number.isFinite(parsedPartySize) && parsedPartySize >= 1;
 
   const trimmed = rawName.trim();
   const splitParts = trimmed
@@ -80,7 +75,11 @@ function buildInitialMembers(
     }
   }
 
-  const count = Math.max(1, targetSize, normalizedNames.length);
+  // Strictly honor the explicit party size from the invitation link when provided
+  const count = hasExplicitPartySize
+    ? Math.min(12, Math.max(1, parsedPartySize))
+    : Math.min(12, Math.max(1, normalizedNames.length));
+
   const rows: PartyMemberRow[] = [];
   for (let i = 0; i < count; i++) {
     rows.push({
@@ -102,13 +101,14 @@ export default function AvailabilitySurvey() {
 
   const initialRawName = searchParams.get('name') || '';
   const initialRawParty = searchParams.get('party');
+  const initialEmailParam = (searchParams.get('email') || '').trim();
   const deadlineParam = searchParams.get('deadline');
   const deadlineText = deadlineParam === null ? 'January 31, 2027' : deadlineParam.trim();
 
   const [members, setMembers] = useState<PartyMemberRow[]>(() =>
     buildInitialMembers(initialRawName, initialRawParty, initialStatus)
   );
-  const [email, setEmail] = useState(() => searchParams.get('email') || '');
+  const [email, setEmail] = useState(() => initialEmailParam);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -123,6 +123,54 @@ export default function AvailabilitySurvey() {
     note: string;
   } | null>(null);
 
+  // Enforce server-recorded invited party size if available for this email
+  useEffect(() => {
+    if (!initialEmailParam) return;
+    let cancelled = false;
+
+    const verifyPartyLimit = async () => {
+      try {
+        const res = await fetch(
+          `/api/availability/party?email=${encodeURIComponent(initialEmailParam)}`
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (
+          !cancelled &&
+          data.found &&
+          typeof data.partySize === 'number' &&
+          data.partySize >= 1
+        ) {
+          const serverLimit = Math.min(12, Math.round(data.partySize));
+          setMembers((prev) => {
+            if (prev.length === serverLimit) return prev;
+            if (prev.length > serverLimit) {
+              return prev.slice(0, serverLimit);
+            }
+            const next = [...prev];
+            for (let i = prev.length; i < serverLimit; i++) {
+              next.push({
+                id: `member-${i}-${Date.now()}`,
+                name: '',
+                status: initialStatus,
+              });
+            }
+            return next;
+          });
+        }
+      } catch {
+        // Non-blocking fallback to URL-provided party size
+      }
+    };
+
+    void verifyPartyLimit();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialEmailParam, initialStatus]);
+
+  const allowedPartySize = members.length;
+
   const updateMemberName = (id: string, value: string) => {
     setMembers((prev) => prev.map((m) => (m.id === id ? { ...m, name: value } : m)));
   };
@@ -135,23 +183,6 @@ export default function AvailabilitySurvey() {
     setMembers((prev) => prev.map((m) => ({ ...m, status: value })));
   };
 
-  const addMember = () => {
-    if (members.length >= 12) return;
-    setMembers((prev) => [
-      ...prev,
-      {
-        id: `member-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: '',
-        status: prev[0]?.status || initialStatus,
-      },
-    ]);
-  };
-
-  const removeMember = (id: string) => {
-    if (members.length <= 1) return;
-    setMembers((prev) => prev.filter((m) => m.id !== id));
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -162,7 +193,7 @@ export default function AvailabilitySurvey() {
     }));
 
     if (cleanedMembers.some((m) => !m.name)) {
-      setError('Please enter a full name for each person in your party before submitting.');
+      setError('Please enter a full name for each invited guest before submitting.');
       return;
     }
 
@@ -183,6 +214,7 @@ export default function AvailabilitySurvey() {
           email: email.trim(),
           status: primaryStatus,
           partySize: cleanedMembers.length,
+          allowedPartySize,
           partyMembers: cleanedMembers,
           note: note.trim(),
         }),
@@ -231,7 +263,9 @@ export default function AvailabilitySurvey() {
           <div className="bg-cream border border-ink/15 p-5 sm:p-6 text-left space-y-3 text-base font-sans">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-ink/10">
               <span className="text-xs uppercase tracking-wider font-display font-bold text-ink/65">
-                Party Responses ({submittedRecord.partySize})
+                {submittedRecord.partySize > 1
+                  ? `Party Responses (${submittedRecord.partySize})`
+                  : 'Your Response'}
               </span>
               <span className="text-xs font-sans font-semibold text-burgundy tabular-nums">
                 {submittedRecord.availableCount} of {submittedRecord.partySize} Available
@@ -325,19 +359,19 @@ export default function AvailabilitySurvey() {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-6">
-          {/* Party Member Availability Section */}
+          {/* Party Member Availability Section (Strictly Limited to Reserved Seats) */}
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Users size={18} className="text-burgundy shrink-0" />
                 <h2 className="font-sans text-base font-semibold text-ink">
-                  {members.length > 1
-                    ? `Your Party (${members.length} Guests)`
-                    : 'Your Availability'}
+                  {allowedPartySize > 1
+                    ? `Reserved for Your Party (${allowedPartySize} Seats)`
+                    : 'Reserved for 1 Guest'}
                 </h2>
               </div>
 
-              {members.length > 1 && (
+              {allowedPartySize > 1 && (
                 <div className="flex flex-wrap items-center gap-2 text-xs font-sans">
                   <span className="text-ink/60">Set all to:</span>
                   {STATUS_OPTIONS.map((opt) => (
@@ -354,8 +388,10 @@ export default function AvailabilitySurvey() {
               )}
             </div>
 
-            <p className="text-sm font-sans text-ink/70 leading-relaxed">
-              Responding for a couple or household? Confirm each person&apos;s availability below or add everyone in your party so we have an accurate headcount.
+            <p className="text-sm font-sans text-ink/75 leading-relaxed bg-cream border border-ink/15 p-3.5">
+              {allowedPartySize > 1
+                ? `We have reserved ${allowedPartySize} seats for your party. Please confirm availability for each invited guest below. Due to venue capacity, we are only able to accommodate guests named on your invitation.`
+                : 'We have reserved 1 seat in your honor. Due to venue capacity, we are only able to accommodate guests named on your invitation.'}
             </p>
 
             <div className="space-y-4">
@@ -369,20 +405,9 @@ export default function AvailabilitySurvey() {
                       htmlFor={`member-name-${member.id}`}
                       className="text-xs uppercase tracking-wider font-display font-bold text-[#8A6B2F]"
                     >
-                      {members.length > 1 ? `Guest ${index + 1}` : 'Guest Name'}{' '}
+                      {allowedPartySize > 1 ? `Invited Guest ${index + 1}` : 'Guest Name'}{' '}
                       <span className="text-burgundy">*</span>
                     </label>
-                    {members.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => removeMember(member.id)}
-                        aria-label={`Remove guest ${index + 1}`}
-                        className="inline-flex items-center gap-1 text-xs font-sans font-semibold text-ink/55 hover:text-burgundy transition-colors py-1 px-2 min-h-[36px] cursor-pointer"
-                      >
-                        <Trash2 size={14} />
-                        <span>Remove</span>
-                      </button>
-                    )}
                   </div>
 
                   <input
@@ -391,7 +416,7 @@ export default function AvailabilitySurvey() {
                     value={member.name}
                     onChange={(e) => updateMemberName(member.id, e.target.value)}
                     placeholder={
-                      index === 0 ? 'Your full name' : `Guest ${index + 1} full name`
+                      index === 0 ? 'Your full name' : `Invited guest ${index + 1} full name`
                     }
                     required
                     className="w-full px-4 py-3 min-h-[48px] bg-white border border-ink/30 focus:border-burgundy outline-none text-base font-sans text-ink"
@@ -422,30 +447,25 @@ export default function AvailabilitySurvey() {
                 </div>
               ))}
             </div>
-
-            {members.length < 12 && (
-              <button
-                type="button"
-                onClick={addMember}
-                className="w-full py-3.5 px-4 min-h-[48px] border border-dashed border-ink/40 hover:border-burgundy hover:text-burgundy bg-white text-ink text-sm font-sans font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <Plus size={16} />
-                <span>Add Another Person in Your Party</span>
-              </button>
-            )}
           </div>
 
           <div>
             <label htmlFor="avail-email" className="block font-sans text-sm font-semibold text-ink mb-1.5">
-              Party Email Address <span className="text-ink/50 font-normal">(optional)</span>
+              Party Email Address{' '}
+              <span className="text-ink/50 font-normal">
+                {initialEmailParam ? '(linked to your invitation)' : '(optional)'}
+              </span>
             </label>
             <input
               id="avail-email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              readOnly={Boolean(initialEmailParam)}
               placeholder="you@example.com"
-              className="w-full px-4 py-3 min-h-[48px] bg-cream border border-ink/30 focus:border-burgundy outline-none text-base font-sans text-ink"
+              className={`w-full px-4 py-3 min-h-[48px] border border-ink/30 focus:border-burgundy outline-none text-base font-sans text-ink ${
+                initialEmailParam ? 'bg-cream/60 text-ink/75 cursor-not-allowed' : 'bg-cream'
+              }`}
             />
           </div>
 
@@ -476,13 +496,13 @@ export default function AvailabilitySurvey() {
           >
             {submitting
               ? 'Saving Response...'
-              : members.length > 1
-              ? `Confirm Availability for ${members.length} Guests`
+              : allowedPartySize > 1
+              ? `Confirm Availability for ${allowedPartySize} Guests`
               : 'Confirm & Submit Availability'}
           </button>
 
           <p className="text-xs sm:text-sm font-sans text-ink/60 text-center leading-relaxed">
-            This is an early headcount only—not your formal RSVP (due August 1, 2027). You can revisit this page anytime to update your party&apos;s answer.
+            This is an early headcount only—not your formal RSVP (due August 1, 2027). You can revisit this page anytime to update your answer.
           </p>
         </form>
       </div>

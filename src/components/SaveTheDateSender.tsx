@@ -1128,8 +1128,8 @@ export default function SaveTheDateSender() {
                     )}
                     <p className="font-sans text-xs text-ink/70 mb-4">
                       {(recipients[0]?.partySize ?? 1) > 1
-                        ? 'Responding for more than one person? Tap an option below to confirm availability for each person in your party:'
-                        : 'Tap an option below so we can get an early headcount (multi-person parties can confirm each guest on the next screen):'}
+                        ? `We have reserved ${recipients[0]?.partySize} seats for your party. Tap an option below to confirm availability for each invited guest:`
+                        : 'Tap an option below so we can get an early headcount for your seat:'}
                     </p>
                     <div className="max-w-[260px] mx-auto space-y-2 text-[11px] font-sans font-bold uppercase tracking-wider">
                       <div className="py-2.5 px-3 bg-burgundy text-white border border-burgundy">
