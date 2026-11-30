@@ -365,6 +365,13 @@ export default function SaveTheDateSender() {
   });
   const [loadingResponses, setLoadingResponses] = useState(false);
   const [responsesError, setResponsesError] = useState('');
+  const [showManualResponseForm, setShowManualResponseForm] = useState(false);
+  const [manualRespName, setManualRespName] = useState('');
+  const [manualRespEmail, setManualRespEmail] = useState('');
+  const [manualRespPartySize, setManualRespPartySize] = useState(1);
+  const [manualRespStatus, setManualRespStatus] = useState<'yes' | 'maybe' | 'no'>('yes');
+  const [manualRespNote, setManualRespNote] = useState('');
+  const [savingManualResp, setSavingManualResp] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -390,6 +397,65 @@ export default function SaveTheDateSender() {
       setResponsesError('Network error while loading availability responses.');
     } finally {
       setLoadingResponses(false);
+    }
+  };
+
+  const handleAddManualResponse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualRespName.trim()) {
+      setResponsesError('Please enter a guest or party name.');
+      return;
+    }
+    setSavingManualResp(true);
+    setResponsesError('');
+    try {
+      const res = await fetch('/api/save-the-dates/responses/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          passcode,
+          name: manualRespName.trim(),
+          email: manualRespEmail.trim(),
+          partySize: manualRespPartySize,
+          status: manualRespStatus,
+          note: manualRespNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setResponsesError(data.message || 'Unable to save response.');
+        return;
+      }
+      setManualRespName('');
+      setManualRespEmail('');
+      setManualRespPartySize(1);
+      setManualRespStatus('yes');
+      setManualRespNote('');
+      setShowManualResponseForm(false);
+      await fetchAvailabilityResponses(passcode);
+    } catch {
+      setResponsesError('Network error while saving response.');
+    } finally {
+      setSavingManualResp(false);
+    }
+  };
+
+  const handleDeleteResponse = async (id: string) => {
+    setResponsesError('');
+    try {
+      const res = await fetch('/api/save-the-dates/responses/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode, id }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setResponsesError(data.message || 'Unable to delete response.');
+        return;
+      }
+      await fetchAvailabilityResponses(passcode);
+    } catch {
+      setResponsesError('Network error while deleting response.');
     }
   };
 
@@ -1326,6 +1392,14 @@ export default function SaveTheDateSender() {
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
+                  onClick={() => setShowManualResponseForm((prev) => !prev)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] border border-ink bg-white text-xs font-sans font-semibold uppercase tracking-wider hover:bg-cream transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  {showManualResponseForm ? 'Close Form' : 'Add Response'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void fetchAvailabilityResponses(passcode)}
                   disabled={loadingResponses}
                   className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] border border-ink bg-cream text-xs font-sans font-semibold uppercase tracking-wider hover:bg-gold transition-colors disabled:opacity-50 cursor-pointer"
@@ -1345,6 +1419,72 @@ export default function SaveTheDateSender() {
                 )}
               </div>
             </div>
+
+            {showManualResponseForm && (
+              <form
+                onSubmit={handleAddManualResponse}
+                className="mb-8 p-5 sm:p-6 bg-cream border-2 border-ink space-y-4 font-sans"
+              >
+                <p className="text-xs uppercase tracking-[0.2em] font-display font-bold text-[#8A6B2F]">
+                  Log or Restore a Guest Response
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <input
+                    type="text"
+                    value={manualRespName}
+                    onChange={(e) => setManualRespName(e.target.value)}
+                    placeholder="Guest or Party Name *"
+                    required
+                    className="px-3.5 py-2.5 min-h-[44px] bg-white border border-ink/30 focus:border-burgundy outline-none text-sm"
+                  />
+                  <input
+                    type="email"
+                    value={manualRespEmail}
+                    onChange={(e) => setManualRespEmail(e.target.value)}
+                    placeholder="Email (optional)"
+                    className="px-3.5 py-2.5 min-h-[44px] bg-white border border-ink/30 focus:border-burgundy outline-none text-sm"
+                  />
+                  <select
+                    value={manualRespPartySize}
+                    onChange={(e) => setManualRespPartySize(parseInt(e.target.value, 10))}
+                    aria-label="Party size"
+                    className="px-3.5 py-2.5 min-h-[44px] bg-white border border-ink/30 focus:border-burgundy outline-none text-sm"
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                      <option key={n} value={n}>
+                        {n} {n === 1 ? 'Guest' : 'Guests'}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={manualRespStatus}
+                    onChange={(e) => setManualRespStatus(e.target.value as 'yes' | 'maybe' | 'no')}
+                    aria-label="Availability status"
+                    className="px-3.5 py-2.5 min-h-[44px] bg-white border border-ink/30 focus:border-burgundy outline-none text-sm"
+                  >
+                    <option value="yes">Yes, Available</option>
+                    <option value="maybe">Not Sure Yet</option>
+                    <option value="no">Unable to Attend</option>
+                  </select>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    value={manualRespNote}
+                    onChange={(e) => setManualRespNote(e.target.value)}
+                    placeholder="Note (optional)"
+                    className="flex-1 px-3.5 py-2.5 min-h-[44px] bg-white border border-ink/30 focus:border-burgundy outline-none text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingManualResp}
+                    className="px-6 py-2.5 min-h-[44px] bg-burgundy text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-ink transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {savingManualResp ? 'Saving...' : 'Save Response'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Summary Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
@@ -1415,6 +1555,9 @@ export default function SaveTheDateSender() {
                       <th className="py-3 px-4 font-semibold">Availability</th>
                       <th className="py-3 px-4 font-semibold">Note</th>
                       <th className="py-3 px-4 font-semibold whitespace-nowrap">Updated</th>
+                      <th className="py-3 px-3 font-semibold text-right">
+                        <span className="sr-only">Remove</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-ink/10">
@@ -1471,6 +1614,16 @@ export default function SaveTheDateSender() {
                           </td>
                           <td className="py-3.5 px-4 align-top text-xs text-ink/60 whitespace-nowrap tabular-nums">
                             {formattedDate}
+                          </td>
+                          <td className="py-3.5 px-3 align-top text-right">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteResponse(r.id)}
+                              aria-label={`Delete response for ${r.name}`}
+                              className="p-1.5 text-ink/40 hover:text-burgundy transition-colors cursor-pointer"
+                            >
+                              <Trash2 size={15} />
+                            </button>
                           </td>
                         </tr>
                       );

@@ -309,8 +309,19 @@ function normalizeAvailabilityRecord(raw: Partial<AvailabilityRecord>): Availabi
   };
 }
 
-const AVAILABILITY_FILE = path.join(process.cwd(), "data", "availability-responses.json");
-const INVITED_PARTIES_FILE = path.join(process.cwd(), "data", "invited-parties.json");
+function resolveDataDir(): string {
+  if (process.env.DATA_DIR && process.env.DATA_DIR.trim()) {
+    return process.env.DATA_DIR.trim();
+  }
+  if (fs.existsSync("/var/data")) {
+    return "/var/data";
+  }
+  return path.join(process.cwd(), "data");
+}
+
+const DATA_DIR = resolveDataDir();
+const AVAILABILITY_FILE = path.join(DATA_DIR, "availability-responses.json");
+const INVITED_PARTIES_FILE = path.join(DATA_DIR, "invited-parties.json");
 
 interface InvitedPartyRecord {
   name: string;
@@ -692,6 +703,83 @@ async function startServer() {
     };
 
     return res.status(200).json({ success: true, responses, counts });
+  });
+
+  // Couple-only endpoint to manually add or restore a guest availability response
+  app.post("/api/save-the-dates/responses/add", (req, res) => {
+    const { passcode, name, email, status, partySize, note } = req.body ?? {};
+    if (typeof passcode !== "string" || passcode.trim().toLowerCase() !== getAdminPasscode().toLowerCase()) {
+      return res.status(401).json({ success: false, message: "Unauthorized: Invalid clearance key." });
+    }
+
+    const cleanName = typeof name === "string" ? name.trim().slice(0, 160) : "";
+    const cleanEmail = typeof email === "string" ? email.trim().slice(0, 160) : "";
+    const cleanNote = typeof note === "string" ? note.trim().slice(0, 500) : "";
+    const resolvedStatus: AvailabilityStatus =
+      status === "yes" || status === "maybe" || status === "no" ? status : "yes";
+
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: "Please enter a guest or party name." });
+    }
+
+    const resolvedPartySize =
+      typeof partySize === "number" && Number.isFinite(partySize)
+        ? Math.max(1, Math.min(12, Math.round(partySize)))
+        : inferPartySizeFromName(cleanName);
+
+    const now = new Date().toISOString();
+    const records = readAvailabilityResponses().map((r) => normalizeAvailabilityRecord(r));
+    const existingIdx = cleanEmail
+      ? records.findIndex((r) => r.email && r.email.toLowerCase() === cleanEmail.toLowerCase())
+      : -1;
+
+    const newRecord: AvailabilityRecord = {
+      id: existingIdx !== -1 ? records[existingIdx].id : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: cleanName,
+      email: cleanEmail,
+      status: resolvedStatus,
+      partySize: resolvedPartySize,
+      availableCount: resolvedStatus === "yes" ? resolvedPartySize : 0,
+      maybeCount: resolvedStatus === "maybe" ? resolvedPartySize : 0,
+      noCount: resolvedStatus === "no" ? resolvedPartySize : 0,
+      note: cleanNote,
+      createdAt: existingIdx !== -1 ? records[existingIdx].createdAt : now,
+      updatedAt: now,
+    };
+
+    if (existingIdx !== -1) {
+      records[existingIdx] = newRecord;
+    } else {
+      records.push(newRecord);
+    }
+
+    try {
+      writeAvailabilityResponses(records);
+      return res.status(200).json({ success: true, record: newRecord });
+    } catch (err) {
+      console.error("Failed to save manual availability response:", err);
+      return res.status(500).json({ success: false, message: "Unable to save response right now." });
+    }
+  });
+
+  // Couple-only endpoint to remove a response row (e.g., test entry or duplicate)
+  app.post("/api/save-the-dates/responses/delete", (req, res) => {
+    const { passcode, id } = req.body ?? {};
+    if (typeof passcode !== "string" || passcode.trim().toLowerCase() !== getAdminPasscode().toLowerCase()) {
+      return res.status(401).json({ success: false, message: "Unauthorized: Invalid clearance key." });
+    }
+    if (typeof id !== "string" || !id.trim()) {
+      return res.status(400).json({ success: false, message: "Missing response ID." });
+    }
+
+    const records = readAvailabilityResponses().filter((r) => r.id !== id);
+    try {
+      writeAvailabilityResponses(records);
+      return res.status(200).json({ success: true });
+    } catch (err) {
+      console.error("Failed to delete availability response:", err);
+      return res.status(500).json({ success: false, message: "Unable to delete response right now." });
+    }
   });
 
   // Lookup reserved party size for an invited email (used to enforce seat limits on /availability)
