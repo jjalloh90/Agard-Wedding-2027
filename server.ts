@@ -36,6 +36,23 @@ function getEmailConfig(): {
   replyTo: string;
   isTestSender: boolean;
 } {
+  const resendKey = (process.env.RESEND_API_KEY || "").trim();
+  const resendFrom = (process.env.RESEND_FROM_EMAIL || "").trim();
+  const hasVerifiedResendDomain =
+    Boolean(resendKey) && Boolean(resendFrom) && !resendFrom.includes("onboarding@resend.dev");
+
+  // 1. Prefer verified custom-domain Resend (SPF/DKIM/DMARC = best inbox placement)
+  if (hasVerifiedResendDomain) {
+    return {
+      provider: "resend",
+      configured: true,
+      fromEmail: resendFrom,
+      replyTo: "tjagard90@gmail.com",
+      isTestSender: false,
+    };
+  }
+
+  // 2. Next, use Gmail SMTP if configured
   const gmailUser = (process.env.GMAIL_USER || "").trim();
   const gmailPass = (process.env.GMAIL_APP_PASSWORD || "").replace(/\s+/g, "");
 
@@ -50,8 +67,9 @@ function getEmailConfig(): {
     };
   }
 
-  if (process.env.RESEND_API_KEY) {
-    const fromEmail = (process.env.RESEND_FROM_EMAIL || DEFAULT_FROM_EMAIL).trim();
+  // 3. Fallback to Resend test sender if only RESEND_API_KEY is set
+  if (resendKey) {
+    const fromEmail = resendFrom || DEFAULT_FROM_EMAIL;
     return {
       provider: "resend",
       configured: true,
@@ -96,6 +114,7 @@ async function sendWeddingEmail(params: {
   to: string;
   subject: string;
   html: string;
+  text?: string;
   replyTo?: string;
   flyerBuffer?: Buffer | null;
 }): Promise<{ ok: boolean; error?: string }> {
@@ -117,6 +136,7 @@ async function sendWeddingEmail(params: {
         replyTo: params.replyTo || config.replyTo,
         subject: params.subject,
         html: params.html,
+        text: params.text,
         attachments: params.flyerBuffer
           ? [
               {
@@ -144,6 +164,7 @@ async function sendWeddingEmail(params: {
       replyTo: params.replyTo || config.replyTo,
       subject: params.subject,
       html: params.html,
+      text: params.text,
       attachments: params.flyerBuffer
         ? [
             {
@@ -365,7 +386,6 @@ function buildSaveTheDateHtml({
     <meta name="x-apple-disable-message-reformatting" />
     <title>Save the Date: Jenneba &amp; Troy</title>
     <style>
-      @import url('https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap');
       body, table, td, a {
         -webkit-text-size-adjust: 100%;
         -ms-text-size-adjust: 100%;
@@ -881,10 +901,42 @@ async function startServer() {
     for (let i = 0; i < dedupedRecipients.length; i++) {
       const { email, name, partySize } = dedupedRecipients[i];
 
+      const cleanSiteUrl = /^https?:\/\//i.test(cleanWebsiteUrl.trim())
+        ? cleanWebsiteUrl.trim().replace(/\/+$/, "")
+        : "https://theagardwedding.com";
+      const availabilityParams = new URLSearchParams({ response: "yes" });
+      if (name) availabilityParams.set("name", name);
+      if (email) availabilityParams.set("email", email);
+      if (partySize > 1) availabilityParams.set("party", String(partySize));
+      if (cleanDeadline) availabilityParams.set("deadline", cleanDeadline);
+      const plainTextBody = [
+        "SAVE THE DATE",
+        "Jenneba & Troy are getting married!",
+        "",
+        name ? `Dear ${name},` : "Dear Guest,",
+        "",
+        cleanMessage,
+        "",
+        "Saturday, September 11, 2027",
+        "Leesburg, Virginia",
+        "",
+        cleanDeadline
+          ? `Quick Availability Check (please respond by ${cleanDeadline}):`
+          : "Quick Availability Check:",
+        `${cleanSiteUrl}/availability?${availabilityParams.toString()}`,
+        "",
+        `Wedding Website: ${cleanSiteUrl}`,
+        "",
+        "With love,",
+        "Jenneba & Troy",
+        "#CaughtOffAgard",
+      ].join("\n");
+
       const sendOutcome = await sendWeddingEmail({
         to: email,
         replyTo: emailConfig.replyTo,
         subject: cleanSubject,
+        text: plainTextBody,
         html: buildSaveTheDateHtml({
           guestName: name,
           guestEmail: email,
