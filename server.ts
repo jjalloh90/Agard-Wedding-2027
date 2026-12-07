@@ -421,7 +421,7 @@ function buildSaveTheDateHtml({
   const safeDeadline = cleanDeadline ? escapeHtml(cleanDeadline) : "";
   const normalizedBaseUrl = /^https?:\/\//i.test(websiteUrl.trim())
     ? websiteUrl.trim().replace(/\/+$/, "")
-    : "https://theagardwedding.com";
+    : "https://agardwedding2027.com";
   const safeUrl = escapeHtml(normalizedBaseUrl);
 
   const buildSurveyUrl = (choice: AvailabilityStatus): string => {
@@ -1007,7 +1007,7 @@ async function startServer() {
       : 'We\u2019re saying "I do"! We couldn\u2019t be more excited to invite you to celebrate our love story as we tie the knot on September 11, 2027, in Leesburg, Virginia. Save the date, bring your dancing shoes, and visit our wedding website for travel and hotel details. Formal invitation to follow!';
     const cleanWebsiteUrl = typeof websiteUrl === "string" && websiteUrl.trim()
       ? websiteUrl.trim()
-      : process.env.APP_URL || "https://theagardwedding.com";
+      : process.env.APP_URL || "https://agardwedding2027.com";
     const cleanDeadline =
       typeof availabilityDeadline === "string"
         ? availabilityDeadline.trim().slice(0, 80)
@@ -1071,7 +1071,7 @@ async function startServer() {
 
       const cleanSiteUrl = /^https?:\/\//i.test(cleanWebsiteUrl.trim())
         ? cleanWebsiteUrl.trim().replace(/\/+$/, "")
-        : "https://theagardwedding.com";
+        : "https://agardwedding2027.com";
       const availabilityParams = new URLSearchParams({ response: "yes" });
       if (name) availabilityParams.set("name", name);
       if (email) availabilityParams.set("email", email);

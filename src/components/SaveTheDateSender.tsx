@@ -13,7 +13,9 @@ import {
   Users,
   RefreshCw,
   CalendarCheck,
+  MessageSquare,
 } from 'lucide-react';
+import TextReminders from './TextReminders';
 
 interface Recipient {
   id: string;
@@ -303,6 +305,7 @@ function parseRecipientInput(rawText: string): {
 export default function SaveTheDateSender() {
   const [passcode, setPasscode] = useState('');
   const [isUnlocked, setIsUnlocked] = useState(false);
+  const [activeTab, setActiveTab] = useState<'email' | 'text'>('email');
   const [authError, setAuthError] = useState('');
   const [verifying, setVerifying] = useState(false);
 
@@ -843,10 +846,46 @@ export default function SaveTheDateSender() {
             </h1>
           </div>
           <p className="font-sans text-base text-ink/75 max-w-md leading-relaxed">
-            Upload a CSV file or paste your guest email list to send personalized Save the Date cards to everyone invited.
+            Send personalized Save the Date emails, text message reminders with website links, and track guest availability in one place.
           </p>
         </div>
 
+        {/* Mode Switcher Tabs: Email vs Text Reminders */}
+        <div className="col-span-full mb-10 grid grid-cols-1 sm:grid-cols-2 border-2 border-ink bg-cream">
+          <button
+            type="button"
+            onClick={() => setActiveTab('email')}
+            className={`flex items-center justify-center gap-2.5 py-4 px-5 min-h-[52px] text-xs sm:text-sm font-display font-bold uppercase tracking-[0.2em] transition-colors cursor-pointer ${
+              activeTab === 'email'
+                ? 'bg-burgundy text-white'
+                : 'bg-cream text-ink hover:bg-white'
+            }`}
+          >
+            <Mail size={16} />
+            <span>Email Save the Dates</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('text')}
+            className={`flex items-center justify-center gap-2.5 py-4 px-5 min-h-[52px] text-xs sm:text-sm font-display font-bold uppercase tracking-[0.2em] border-t-2 sm:border-t-0 sm:border-l-2 border-ink transition-colors cursor-pointer ${
+              activeTab === 'text'
+                ? 'bg-burgundy text-white'
+                : 'bg-cream text-ink hover:bg-white'
+            }`}
+          >
+            <MessageSquare size={16} />
+            <span>Text Message Reminders</span>
+          </button>
+        </div>
+
+        {activeTab === 'text' ? (
+          <TextReminders
+            websiteUrl={websiteUrl}
+            availabilityDeadline={availabilityDeadline}
+            availabilityResponses={availabilityResponses}
+          />
+        ) : (
+          <>
         {/* Configuration Notice / Active Sender Banner */}
         {emailConfigured && !isTestSender && (
           <div className="col-span-full mb-10 p-5 md:p-6 bg-cream border-2 border-ink flex items-center gap-4">
@@ -1374,6 +1413,8 @@ export default function SaveTheDateSender() {
             </div>
           </div>
         </div>
+          </>
+        )}
 
         {/* Availability Survey Responses Dashboard */}
         <div className="col-span-full mt-10">
