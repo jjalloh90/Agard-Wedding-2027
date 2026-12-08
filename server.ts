@@ -866,7 +866,7 @@ async function startServer() {
     const seenPhones = new Set<string>();
     const cleanGuests: SavedTextGuest[] = [];
 
-    for (const raw of guests.slice(0, 500)) {
+    for (const raw of guests.slice(0, 1000)) {
       if (!raw || typeof raw !== "object") continue;
       const rawPhone = typeof raw.phone === "string" ? raw.phone.trim().slice(0, 32) : "";
       const digits = rawPhone.replace(/\D/g, "");
@@ -900,7 +900,7 @@ async function startServer() {
           new Set(
             sentIds
               .filter((id: unknown): id is string => typeof id === "string" && validGuestIds.has(id))
-              .slice(0, 500)
+              .slice(0, 1000)
           )
         )
       : [];

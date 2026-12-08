@@ -346,21 +346,25 @@ export default function TextReminders({
   const persistToServer = async (
     nextGuests: TextGuest[],
     nextSentIds: string[],
-    nextTemplate: string
+    nextTemplate: string,
+    useKeepalive = false
   ) => {
     if (!passcode) return;
     setSyncState('saving');
     try {
+      const body = JSON.stringify({
+        passcode,
+        guests: nextGuests,
+        sentIds: nextSentIds,
+        template: nextTemplate,
+      });
+      // Browsers hard-reject fetch({ keepalive: true }) when payload > 64KB, so only use it for small quick-tap saves
+      const allowKeepalive = useKeepalive && body.length < 55000;
       const res = await fetch('/api/save-the-dates/text-reminders/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        keepalive: true,
-        body: JSON.stringify({
-          passcode,
-          guests: nextGuests,
-          sentIds: nextSentIds,
-          template: nextTemplate,
-        }),
+        ...(allowKeepalive ? { keepalive: true } : {}),
+        body,
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
@@ -392,7 +396,7 @@ export default function TextReminders({
         if (!res.ok || !data.success) {
           setSyncState('error');
           setHasLoadedFromServer(true);
-          skipNextAutoSaveRef.current = false;
+          skipNextAutoSaveRef.current = true;
           return;
         }
 
@@ -401,7 +405,7 @@ export default function TextReminders({
         const serverTemplate: string =
           typeof data.template === 'string' && data.template.trim() ? data.template : '';
 
-        if (serverGuests.length > 0 || serverTemplate) {
+        if (serverGuests.length > 0) {
           skipNextAutoSaveRef.current = true;
           setGuests(serverGuests);
           setSentIds(serverSentIds);
@@ -410,23 +414,25 @@ export default function TextReminders({
           setHasLoadedFromServer(true);
         } else if (initialLocalStateRef.current.guests.length > 0) {
           // One-time auto-migration: push existing browser-only list up to the website server
+          skipNextAutoSaveRef.current = true;
           setHasLoadedFromServer(true);
-          skipNextAutoSaveRef.current = false;
           await persistToServer(
             initialLocalStateRef.current.guests,
             initialLocalStateRef.current.sentIds,
             initialLocalStateRef.current.template
           );
         } else {
+          // Both server and local have 0 guests; keep any saved template without overwriting guests
+          skipNextAutoSaveRef.current = true;
+          if (serverTemplate) setTemplate(serverTemplate);
           setSyncState('saved');
           setHasLoadedFromServer(true);
-          skipNextAutoSaveRef.current = false;
         }
       } catch {
         if (!cancelled) {
           setSyncState('error');
           setHasLoadedFromServer(true);
-          skipNextAutoSaveRef.current = false;
+          skipNextAutoSaveRef.current = true;
         }
       }
     };
@@ -604,6 +610,12 @@ export default function TextReminders({
 
     setGuests(updated);
     setParseFeedback({ added, duplicates, invalid });
+    // Immediately persist uploaded contacts to the website server so they appear right away on iPhone
+    if (passcode) {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      skipNextAutoSaveRef.current = true;
+      void persistToServer(updated, sentIds, template);
+    }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -645,8 +657,8 @@ export default function TextReminders({
       return;
     }
 
-    setGuests((prev) => [
-      ...prev,
+    const updatedGuests = [
+      ...guests,
       {
         id: `${key}-${Date.now()}`,
         name: manualName.trim(),
@@ -654,7 +666,13 @@ export default function TextReminders({
         email: cleanEmail,
         partySize: manualSeats,
       },
-    ]);
+    ];
+    setGuests(updatedGuests);
+    if (passcode) {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      skipNextAutoSaveRef.current = true;
+      void persistToServer(updatedGuests, sentIds, template);
+    }
     setManualName('');
     setManualPhone('');
     setManualEmail('');
@@ -679,16 +697,24 @@ export default function TextReminders({
     if (sentIds.includes(id)) return;
     const nextSentIds = [...sentIds, id];
     setSentIds(nextSentIds);
-    // Flush immediately with keepalive so switching to iPhone Messages still saves progress
-    if (hasLoadedFromServer && passcode) {
+    // Flush immediately with keepalive (when payload fits) so switching to iPhone Messages still saves progress
+    if (passcode) {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       skipNextAutoSaveRef.current = true;
-      void persistToServer(guests, nextSentIds, template);
+      void persistToServer(guests, nextSentIds, template, true);
     }
   };
 
   const toggleSent = (id: string) => {
-    setSentIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    const nextSentIds = sentIds.includes(id)
+      ? sentIds.filter((item) => item !== id)
+      : [...sentIds, id];
+    setSentIds(nextSentIds);
+    if (passcode) {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      skipNextAutoSaveRef.current = true;
+      void persistToServer(guests, nextSentIds, template);
+    }
   };
 
   const handleCopyText = (guest: TextGuest) => {
@@ -824,8 +850,15 @@ export default function TextReminders({
   };
 
   const removeGuest = (id: string) => {
-    setGuests((prev) => prev.filter((g) => g.id !== id));
-    setSentIds((prev) => prev.filter((item) => item !== id));
+    const nextGuests = guests.filter((g) => g.id !== id);
+    const nextSentIds = sentIds.filter((item) => item !== id);
+    setGuests(nextGuests);
+    setSentIds(nextSentIds);
+    if (passcode) {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      skipNextAutoSaveRef.current = true;
+      void persistToServer(nextGuests, nextSentIds, template);
+    }
   };
 
   const filteredGuests = useMemo(() => {
@@ -1133,16 +1166,49 @@ export default function TextReminders({
           </div>
 
           {parseFeedback && (
-            <div className="p-3.5 bg-white border border-burgundy font-sans text-sm space-y-1">
-              <p className="font-semibold text-ink">
-                Added {parseFeedback.added} contact{parseFeedback.added === 1 ? '' : 's'}
-                {parseFeedback.duplicates > 0 ? ` (${parseFeedback.duplicates} duplicate merged)` : ''}.
-              </p>
-              {parseFeedback.invalid.length > 0 && (
-                <p className="text-xs text-burgundy">
-                  Skipped {parseFeedback.invalid.length} line{parseFeedback.invalid.length === 1 ? '' : 's'} without a valid phone number.
+            <div className="p-4 bg-white border-2 border-burgundy font-sans text-sm space-y-2.5">
+              <div className="space-y-1">
+                <p className="font-semibold text-ink">
+                  Added {parseFeedback.added} contact{parseFeedback.added === 1 ? '' : 's'}
+                  {parseFeedback.duplicates > 0
+                    ? ` (${parseFeedback.duplicates} duplicate${parseFeedback.duplicates === 1 ? '' : 's'} merged)`
+                    : ''}.
                 </p>
-              )}
+                <p className="text-xs text-ink/70">
+                  {syncState === 'saving'
+                    ? 'Saving your list to the website now...'
+                    : syncState === 'error'
+                    ? 'Could not sync to the website yet — tap Retry Sync below.'
+                    : `All ${guests.length} contacts are saved on the website and ready below in Step 03 (and on your phone).`}
+                </p>
+                {parseFeedback.invalid.length > 0 && (
+                  <p className="text-xs text-burgundy">
+                    Skipped {parseFeedback.invalid.length} line{parseFeedback.invalid.length === 1 ? '' : 's'} without a valid phone number.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {guests.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={scrollToQueue}
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] bg-burgundy text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-ink transition-colors cursor-pointer"
+                  >
+                    <ArrowDown size={14} />
+                    <span>View {guests.length} Contacts in Queue</span>
+                  </button>
+                )}
+                {syncState === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => void persistToServer(guests, sentIds, template)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] border border-burgundy text-burgundy text-xs font-display font-bold uppercase tracking-wider hover:bg-burgundy hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Cloud size={13} />
+                    <span>Retry Sync</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1327,7 +1393,14 @@ export default function TextReminders({
             {textedCount > 0 && (
               <button
                 type="button"
-                onClick={() => setSentIds([])}
+                onClick={() => {
+                  setSentIds([]);
+                  if (passcode) {
+                    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+                    skipNextAutoSaveRef.current = true;
+                    void persistToServer(guests, [], template);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] border border-ink/30 bg-cream text-xs font-sans font-semibold uppercase tracking-wider hover:border-burgundy hover:text-burgundy transition-colors cursor-pointer"
               >
                 <RotateCcw size={13} />
@@ -1341,6 +1414,11 @@ export default function TextReminders({
                   setGuests([]);
                   setSentIds([]);
                   setParseFeedback(null);
+                  if (passcode) {
+                    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+                    skipNextAutoSaveRef.current = true;
+                    void persistToServer([], [], template);
+                  }
                 }}
                 className="px-3.5 py-2 min-h-[40px] border border-burgundy/40 text-xs font-sans font-semibold uppercase tracking-wider text-burgundy hover:bg-burgundy hover:text-white transition-colors cursor-pointer"
               >
