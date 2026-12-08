@@ -9,6 +9,7 @@ import {
   MapPin,
   ArrowRight,
   Users,
+  Home,
 } from 'lucide-react';
 
 type AvailabilityStatus = 'yes' | 'maybe' | 'no';
@@ -310,21 +311,30 @@ export default function AvailabilitySurvey() {
             Thanks for letting Jenneba &amp; Troy know! Your formal wedding invitation and final RSVP (due August 1, 2027) will follow closer to the wedding date.
           </p>
 
-          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+          <div className="flex flex-col gap-3 pt-2">
             <Link
-              to="/travel"
-              className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3.5 min-h-[48px] bg-burgundy text-white text-sm uppercase font-sans font-semibold tracking-wider hover:bg-ink transition-colors"
+              to="/"
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 min-h-[48px] bg-burgundy text-white text-sm uppercase font-sans font-semibold tracking-wider hover:bg-ink transition-colors"
             >
-              Hotel &amp; Travel Info
-              <ArrowRight size={16} />
+              <Home size={16} />
+              <span>Go to Wedding Website Home</span>
             </Link>
-            <button
-              type="button"
-              onClick={() => setSubmittedRecord(null)}
-              className="px-5 py-3.5 min-h-[48px] border border-ink text-ink text-sm uppercase font-sans font-semibold tracking-wider hover:bg-cream transition-colors cursor-pointer"
-            >
-              Edit Response
-            </button>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <Link
+                to="/travel"
+                className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3.5 min-h-[48px] border-2 border-ink bg-cream text-ink text-sm uppercase font-sans font-semibold tracking-wider hover:bg-ink hover:text-white transition-colors"
+              >
+                <span>Hotel &amp; Travel Info</span>
+                <ArrowRight size={16} />
+              </Link>
+              <button
+                type="button"
+                onClick={() => setSubmittedRecord(null)}
+                className="px-5 py-3.5 min-h-[48px] border border-ink/40 text-ink text-sm uppercase font-sans font-semibold tracking-wider hover:bg-cream transition-colors cursor-pointer"
+              >
+                Edit Response
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -334,6 +344,16 @@ export default function AvailabilitySurvey() {
   return (
     <section className="magazine-page justify-center items-center">
       <div className="max-w-2xl w-full bg-white border-2 border-ink p-6 sm:p-10 space-y-8">
+        <div className="flex justify-center">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] border border-ink/30 bg-cream text-xs uppercase font-display font-bold tracking-[0.2em] text-ink hover:border-burgundy hover:text-burgundy transition-colors"
+          >
+            <Home size={14} className="text-burgundy" />
+            <span>Wedding Website Home</span>
+          </Link>
+        </div>
+
         <div className="text-center border-b border-ink/15 pb-6 space-y-3">
           <p className="text-xs uppercase tracking-[0.2em] font-display font-bold text-[#8A6B2F]">
             Save the Date · Quick Check

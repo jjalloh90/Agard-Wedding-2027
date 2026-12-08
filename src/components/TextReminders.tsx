@@ -50,9 +50,15 @@ const STORAGE_GUESTS_KEY = 'agard_text_reminders_guests_v1';
 const STORAGE_SENT_KEY = 'agard_text_reminders_sent_v1';
 const STORAGE_TEMPLATE_KEY = 'agard_text_reminders_template_v1';
 
-const DEFAULT_TEMPLATE = `Hi {name}! Quick wedding reminder from Jenneba & Troy — we recently emailed our Save the Dates for Saturday, Sept 11, 2027 in Leesburg, VA (a few landed in spam!). Please confirm your availability by {deadline} using your personal link:\n{link}\n\nWedding website: {website}`;
+const LEGACY_DEFAULT_TEMPLATE = `Hi {name}! Quick wedding reminder from Jenneba & Troy — we recently emailed our Save the Dates for Saturday, Sept 11, 2027 in Leesburg, VA (a few landed in spam!). Please confirm your availability by {deadline} using your personal link:\n{link}\n\nWedding website: {website}`;
+
+const DEFAULT_TEMPLATE = `Hi {name}! Quick wedding reminder from Jenneba & Troy — we recently emailed our Save the Dates for Saturday, Sept 11, 2027 in Leesburg, VA (a few landed in spam!). Tap your personal link below to confirm your availability by {deadline} and explore our wedding website:\n{link}`;
 
 const WEBSITE_ONLY_TEMPLATE = `Hi {name}! Quick wedding reminder from Jenneba & Troy for our celebration on Saturday, Sept 11, 2027 in Leesburg, VA. Visit our wedding website for travel, hotel, and event details:\n{website}`;
+
+function upgradeLegacyTemplate(saved: string): string {
+  return saved.trim() === LEGACY_DEFAULT_TEMPLATE.trim() ? DEFAULT_TEMPLATE : saved;
+}
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -298,7 +304,7 @@ export default function TextReminders({
   const [template, setTemplate] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_TEMPLATE_KEY);
-      if (saved && saved.trim()) return saved;
+      if (saved && saved.trim()) return upgradeLegacyTemplate(saved);
     } catch {
       // Ignore
     }
@@ -402,8 +408,11 @@ export default function TextReminders({
 
         const serverGuests: TextGuest[] = Array.isArray(data.guests) ? data.guests : [];
         const serverSentIds: string[] = Array.isArray(data.sentIds) ? data.sentIds : [];
-        const serverTemplate: string =
+        const rawServerTemplate: string =
           typeof data.template === 'string' && data.template.trim() ? data.template : '';
+        const serverTemplate = rawServerTemplate ? upgradeLegacyTemplate(rawServerTemplate) : '';
+        const upgradedLegacy =
+          Boolean(rawServerTemplate) && rawServerTemplate.trim() !== serverTemplate.trim();
 
         if (serverGuests.length > 0) {
           skipNextAutoSaveRef.current = true;
@@ -412,6 +421,9 @@ export default function TextReminders({
           if (serverTemplate) setTemplate(serverTemplate);
           setSyncState('saved');
           setHasLoadedFromServer(true);
+          if (upgradedLegacy) {
+            void persistToServer(serverGuests, serverSentIds, serverTemplate);
+          }
         } else if (initialLocalStateRef.current.guests.length > 0) {
           // One-time auto-migration: push existing browser-only list up to the website server
           skipNextAutoSaveRef.current = true;
