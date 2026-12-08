@@ -31,6 +31,7 @@ interface AvailabilitySummaryItem {
   name: string;
   email: string;
   status: 'yes' | 'maybe' | 'no';
+  partyMembers?: Array<{ name: string; status: 'yes' | 'maybe' | 'no' }>;
 }
 
 interface TextRemindersProps {
@@ -312,7 +313,7 @@ export default function TextReminders({
   const [manualSeats, setManualSeats] = useState(1);
   const [manualError, setManualError] = useState('');
 
-  const [filterMode, setFilterMode] = useState<'all' | 'unsent' | 'unanswered'>('unsent');
+  const [filterMode, setFilterMode] = useState<'all' | 'unsent' | 'unanswered' | 'replied'>('unsent');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
@@ -358,27 +359,54 @@ export default function TextReminders({
     return 'https://agardwedding2027.com';
   }, [websiteUrl]);
 
-  const repliedEmailSet = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of availabilityResponses) {
-      if (r.email) set.add(r.email.trim().toLowerCase());
-    }
-    return set;
-  }, [availabilityResponses]);
-
-  const repliedNameSet = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of availabilityResponses) {
-      if (r.name) set.add(r.name.trim().toLowerCase());
-    }
-    return set;
-  }, [availabilityResponses]);
-
-  const hasGuestReplied = (g: TextGuest): boolean => {
-    if (g.email && repliedEmailSet.has(g.email.trim().toLowerCase())) return true;
-    if (g.name && repliedNameSet.has(g.name.trim().toLowerCase())) return true;
-    return false;
+  const splitNormalizedNames = (raw: string): string[] => {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return [];
+    const parts = trimmed
+      .split(/\s*&\s*|\s+and\s+|\s*\+\s*|\s*,\s*/i)
+      .map((p) => p.trim())
+      .filter((p) => p.length >= 2);
+    return Array.from(new Set([trimmed, ...parts]));
   };
+
+  const replyLookup = useMemo(() => {
+    const byEmail = new Map<string, AvailabilitySummaryItem>();
+    const byName = new Map<string, AvailabilitySummaryItem>();
+
+    for (const r of availabilityResponses) {
+      if (r.email) {
+        byEmail.set(r.email.trim().toLowerCase(), r);
+      }
+      for (const variant of splitNormalizedNames(r.name || '')) {
+        byName.set(variant, r);
+      }
+      if (Array.isArray(r.partyMembers)) {
+        for (const m of r.partyMembers) {
+          for (const variant of splitNormalizedNames(m.name || '')) {
+            byName.set(variant, r);
+          }
+        }
+      }
+    }
+
+    return { byEmail, byName };
+  }, [availabilityResponses]);
+
+  const getGuestReply = (g: TextGuest): AvailabilitySummaryItem | null => {
+    if (g.email) {
+      const hit = replyLookup.byEmail.get(g.email.trim().toLowerCase());
+      if (hit) return hit;
+    }
+    if (g.name) {
+      for (const variant of splitNormalizedNames(g.name)) {
+        const hit = replyLookup.byName.get(variant);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  const hasGuestReplied = (g: TextGuest): boolean => Boolean(getGuestReply(g));
 
   const sentSet = useMemo(() => new Set(sentIds), [sentIds]);
 
@@ -666,15 +694,17 @@ export default function TextReminders({
     return guests.filter((g) => {
       if (filterMode === 'unsent' && sentSet.has(g.id)) return false;
       if (filterMode === 'unanswered' && hasGuestReplied(g)) return false;
+      if (filterMode === 'replied' && !hasGuestReplied(g)) return false;
       if (q) {
         const hay = `${g.name} ${g.phone} ${g.email}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [guests, filterMode, sentSet, searchQuery, repliedEmailSet, repliedNameSet]);
+  }, [guests, filterMode, sentSet, searchQuery, replyLookup]);
 
   const textedCount = guests.filter((g) => sentSet.has(g.id)).length;
+  const repliedCount = guests.filter((g) => hasGuestReplied(g)).length;
   const previewGuest: TextGuest = guests[0] || {
     id: 'preview',
     name: 'John & Jane Smith',
@@ -709,6 +739,141 @@ export default function TextReminders({
           <p className="text-xs font-sans text-ink/65">guests texted</p>
         </div>
       </div>
+
+      {/* Send a Test Text First (Prominent Top Panel) */}
+      {(() => {
+        const normalizedTestPhone = normalizePhoneDigits(testPhone);
+        const testGuest: TextGuest = {
+          id: 'test-guest',
+          name: testName.trim() || 'Test Guest',
+          phone: normalizedTestPhone,
+          email: '',
+          partySize: testSeats,
+        };
+        const testBody = buildPersonalizedMessage(testGuest);
+        const testSmsHref = normalizedTestPhone ? buildSmsHref(normalizedTestPhone, testBody) : '';
+        const testWhatsappHref = normalizedTestPhone
+          ? buildWhatsAppHref(normalizedTestPhone, testBody)
+          : '';
+
+        return (
+          <div className="border-2 border-ink bg-burgundy text-white p-6 sm:p-8 space-y-4 font-sans">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+              <div>
+                <p className="text-xs font-display font-bold uppercase tracking-[0.25em] text-gold mb-1">
+                  Test Before Sending
+                </p>
+                <h3 className="text-xl sm:text-2xl font-serif text-white uppercase">
+                  Send a Test Text to Yourself First
+                </h3>
+              </div>
+              <p className="text-xs sm:text-sm text-white/85">
+                Won&apos;t add anything to your guest list
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                value={testName}
+                onChange={(e) => setTestName(e.target.value)}
+                placeholder="Test Name"
+                className="px-3.5 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
+              />
+              <input
+                type="tel"
+                value={testPhone}
+                onChange={(e) => {
+                  setTestPhone(e.target.value);
+                  setTestFeedback('');
+                }}
+                placeholder="Your phone (e.g. 240-383-9238)"
+                className="px-3.5 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
+              />
+              <select
+                value={testSeats}
+                onChange={(e) => setTestSeats(parseInt(e.target.value, 10))}
+                aria-label="Test reserved seats"
+                className="px-3.5 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
+              >
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n === 1 ? 'Seat' : 'Seats'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              {normalizedTestPhone ? (
+                <a
+                  href={testSmsHref}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-gold text-ink text-xs font-display font-black uppercase tracking-wider hover:bg-white transition-colors"
+                >
+                  <MessageSquare size={14} />
+                  <span>Send Test Text</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setTestFeedback('Enter a valid 10-digit phone number above to open a test text.')}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-gold/60 text-ink text-xs font-display font-black uppercase tracking-wider cursor-pointer"
+                >
+                  <MessageSquare size={14} />
+                  <span>Send Test Text</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={sharingId === 'test-guest'}
+                onClick={() => {
+                  if (!normalizedTestPhone) {
+                    setTestFeedback('Enter a valid 10-digit phone number above first.');
+                    return;
+                  }
+                  void handleShareWithFlyer(testGuest, true);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] border border-gold bg-transparent text-gold text-xs font-display font-bold uppercase tracking-wider hover:bg-gold hover:text-ink transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Share2 size={13} />
+                <span>{sharingId === 'test-guest' ? 'Opening...' : 'Test w/ Flyer'}</span>
+              </button>
+
+              {normalizedTestPhone && (
+                <a
+                  href={testWhatsappHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] border border-white/40 text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-white/10 transition-colors"
+                >
+                  <span>WhatsApp</span>
+                  <ExternalLink size={13} />
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(testBody);
+                  setTestCopied(true);
+                  setTimeout(() => setTestCopied(false), 2000);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] border border-white/40 text-white text-xs font-sans font-semibold uppercase tracking-wider hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                {testCopied ? <Check size={13} className="text-gold" /> : <Copy size={13} />}
+                <span>{testCopied ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+
+            {testFeedback && (
+              <p className="text-xs text-gold bg-black/25 border border-gold/40 p-3 leading-relaxed">
+                {testFeedback}
+              </p>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Top Two Columns: Upload Contacts + Customize Text */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
@@ -943,136 +1108,6 @@ export default function TextReminders({
               </div>
             </div>
           </div>
-
-          {/* Send a Test Text First */}
-          {(() => {
-            const normalizedTestPhone = normalizePhoneDigits(testPhone);
-            const testGuest: TextGuest = {
-              id: 'test-guest',
-              name: testName.trim() || 'Test Guest',
-              phone: normalizedTestPhone,
-              email: '',
-              partySize: testSeats,
-            };
-            const testBody = buildPersonalizedMessage(testGuest);
-            const testSmsHref = normalizedTestPhone ? buildSmsHref(normalizedTestPhone, testBody) : '';
-            const testWhatsappHref = normalizedTestPhone
-              ? buildWhatsAppHref(normalizedTestPhone, testBody)
-              : '';
-
-            return (
-              <div className="border-2 border-ink bg-burgundy text-white p-5 sm:p-6 space-y-4 font-sans">
-                <div>
-                  <p className="text-xs font-display font-bold uppercase tracking-[0.25em] text-gold mb-1">
-                    Test Before Sending
-                  </p>
-                  <p className="text-sm text-white/90 leading-relaxed">
-                    Enter your own (or Troy&apos;s) phone number to send yourself a test text first—this won&apos;t add anything to your guest list.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <input
-                    type="text"
-                    value={testName}
-                    onChange={(e) => setTestName(e.target.value)}
-                    placeholder="Test Name"
-                    className="px-3 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
-                  />
-                  <input
-                    type="tel"
-                    value={testPhone}
-                    onChange={(e) => {
-                      setTestPhone(e.target.value);
-                      setTestFeedback('');
-                    }}
-                    placeholder="Your phone (e.g. 240-383-9238)"
-                    className="px-3 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
-                  />
-                  <select
-                    value={testSeats}
-                    onChange={(e) => setTestSeats(parseInt(e.target.value, 10))}
-                    aria-label="Test reserved seats"
-                    className="px-3 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
-                  >
-                    {[1, 2, 3, 4, 5, 6].map((n) => (
-                      <option key={n} value={n}>
-                        {n} {n === 1 ? 'Seat' : 'Seats'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex flex-wrap gap-2.5">
-                  {normalizedTestPhone ? (
-                    <a
-                      href={testSmsHref}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-gold text-ink text-xs font-display font-black uppercase tracking-wider hover:bg-white transition-colors"
-                    >
-                      <MessageSquare size={14} />
-                      <span>Send Test Text</span>
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setTestFeedback('Enter a valid 10-digit phone number above to open a test text.')}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-gold/50 text-ink text-xs font-display font-black uppercase tracking-wider cursor-pointer"
-                    >
-                      <MessageSquare size={14} />
-                      <span>Send Test Text</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={sharingId === 'test-guest'}
-                    onClick={() => {
-                      if (!normalizedTestPhone) {
-                        setTestFeedback('Enter a valid 10-digit phone number above first.');
-                        return;
-                      }
-                      void handleShareWithFlyer(testGuest, true);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border border-gold bg-transparent text-gold text-xs font-display font-bold uppercase tracking-wider hover:bg-gold hover:text-ink transition-colors disabled:opacity-50 cursor-pointer"
-                  >
-                    <Share2 size={13} />
-                    <span>{sharingId === 'test-guest' ? 'Opening...' : 'Test w/ Flyer'}</span>
-                  </button>
-
-                  {normalizedTestPhone && (
-                    <a
-                      href={testWhatsappHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border border-white/40 text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-white/10 transition-colors"
-                    >
-                      <span>WhatsApp</span>
-                      <ExternalLink size={13} />
-                    </a>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(testBody);
-                      setTestCopied(true);
-                      setTimeout(() => setTestCopied(false), 2000);
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border border-white/40 text-white text-xs font-sans font-semibold uppercase tracking-wider hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    {testCopied ? <Check size={13} className="text-gold" /> : <Copy size={13} />}
-                    <span>{testCopied ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-
-                {testFeedback && (
-                  <p className="text-xs text-gold bg-black/25 border border-gold/40 p-3 leading-relaxed">
-                    {testFeedback}
-                  </p>
-                )}
-              </div>
-            );
-          })()}
         </div>
       </div>
 
@@ -1124,7 +1159,11 @@ export default function TextReminders({
                 { key: 'unsent' as const, label: `Not Yet Texted (${guests.length - textedCount})` },
                 {
                   key: 'unanswered' as const,
-                  label: `Haven't Replied Yet (${guests.filter((g) => !hasGuestReplied(g)).length})`,
+                  label: `Haven't Replied Yet (${guests.length - repliedCount})`,
+                },
+                {
+                  key: 'replied' as const,
+                  label: `Already Replied (${repliedCount})`,
                 },
                 { key: 'all' as const, label: `All (${guests.length})` },
               ].map((tab) => (
@@ -1185,7 +1224,14 @@ export default function TextReminders({
           <div className="divide-y divide-ink/15 border border-ink/15">
             {filteredGuests.map((guest) => {
               const isSent = sentSet.has(guest.id);
-              const alreadyReplied = hasGuestReplied(guest);
+              const guestReply = getGuestReply(guest);
+              const replyLabel = guestReply
+                ? guestReply.status === 'yes'
+                  ? 'Replied: Available'
+                  : guestReply.status === 'maybe'
+                  ? 'Replied: Not Sure'
+                  : 'Replied: Unable to Attend'
+                : null;
               const smsBody = buildPersonalizedMessage(guest);
               const smsHref = buildSmsHref(guest.phone, smsBody);
               const whatsappHref = buildWhatsAppHref(guest.phone, smsBody);
@@ -1207,9 +1253,9 @@ export default function TextReminders({
                         aria-label={`Guest name for ${guest.phone}`}
                         className="font-serif text-lg text-ink bg-transparent border-b border-transparent focus:border-burgundy hover:border-ink/20 outline-none max-w-xs"
                       />
-                      {alreadyReplied && (
+                      {replyLabel && (
                         <span className="text-[11px] font-sans font-semibold uppercase tracking-wider px-2 py-0.5 bg-cream border border-[#8A6B2F] text-[#8A6B2F]">
-                          Already Replied
+                          {replyLabel}
                         </span>
                       )}
                       {isSent && (
