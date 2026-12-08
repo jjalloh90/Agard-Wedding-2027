@@ -2,6 +2,7 @@ import express from "express";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { Resend } from "resend";
 import nodemailer, { type Transporter } from "nodemailer";
@@ -322,6 +323,59 @@ function resolveDataDir(): string {
 const DATA_DIR = resolveDataDir();
 const AVAILABILITY_FILE = path.join(DATA_DIR, "availability-responses.json");
 const INVITED_PARTIES_FILE = path.join(DATA_DIR, "invited-parties.json");
+const TEXT_REMINDERS_FILE = path.join(DATA_DIR, "text-reminders.json");
+
+interface SavedTextGuest {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  partySize: number;
+}
+
+interface TextRemindersStore {
+  guests: SavedTextGuest[];
+  sentIds: string[];
+  template: string;
+  updatedAt: string;
+}
+
+function isValidAdminPasscode(input: unknown): boolean {
+  if (typeof input !== "string") return false;
+  const a = Buffer.from(input.trim().toLowerCase(), "utf8");
+  const b = Buffer.from(getAdminPasscode().toLowerCase(), "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function readTextRemindersStore(): TextRemindersStore {
+  try {
+    if (!fs.existsSync(TEXT_REMINDERS_FILE)) {
+      return { guests: [], sentIds: [], template: "", updatedAt: "" };
+    }
+    const raw = fs.readFileSync(TEXT_REMINDERS_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    return {
+      guests: Array.isArray(parsed?.guests) ? parsed.guests : [],
+      sentIds: Array.isArray(parsed?.sentIds) ? parsed.sentIds : [],
+      template: typeof parsed?.template === "string" ? parsed.template : "",
+      updatedAt: typeof parsed?.updatedAt === "string" ? parsed.updatedAt : "",
+    };
+  } catch (err) {
+    console.error("Failed to read text reminders store:", err);
+    return { guests: [], sentIds: [], template: "", updatedAt: "" };
+  }
+}
+
+function writeTextRemindersStore(store: TextRemindersStore): void {
+  const dir = path.dirname(TEXT_REMINDERS_FILE);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpFile = `${TEXT_REMINDERS_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), "utf8");
+  fs.renameSync(tmpFile, TEXT_REMINDERS_FILE);
+}
 
 interface InvitedPartyRecord {
   name: string;
@@ -779,6 +833,105 @@ async function startServer() {
     } catch (err) {
       console.error("Failed to delete availability response:", err);
       return res.status(500).json({ success: false, message: "Unable to delete response right now." });
+    }
+  });
+
+  // Couple-only endpoint to load synced Text Message Reminders list (MacBook <-> iPhone)
+  app.post("/api/save-the-dates/text-reminders/load", (req, res) => {
+    const { passcode } = req.body ?? {};
+    if (!isValidAdminPasscode(passcode)) {
+      return res.status(401).json({ success: false, message: "Unauthorized: Invalid clearance key." });
+    }
+    const store = readTextRemindersStore();
+    return res.status(200).json({
+      success: true,
+      guests: store.guests,
+      sentIds: store.sentIds,
+      template: store.template,
+      updatedAt: store.updatedAt,
+    });
+  });
+
+  // Couple-only endpoint to save synced Text Message Reminders list (persisted to DATA_DIR)
+  app.post("/api/save-the-dates/text-reminders/save", (req, res) => {
+    const { passcode, guests, sentIds, template } = req.body ?? {};
+    if (!isValidAdminPasscode(passcode)) {
+      return res.status(401).json({ success: false, message: "Unauthorized: Invalid clearance key." });
+    }
+    if (!Array.isArray(guests)) {
+      return res.status(400).json({ success: false, message: "Invalid guest list." });
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const seenPhones = new Set<string>();
+    const cleanGuests: SavedTextGuest[] = [];
+
+    for (const raw of guests.slice(0, 500)) {
+      if (!raw || typeof raw !== "object") continue;
+      const rawPhone = typeof raw.phone === "string" ? raw.phone.trim().slice(0, 32) : "";
+      const digits = rawPhone.replace(/\D/g, "");
+      if (digits.length < 7 || digits.length > 15) continue;
+      if (seenPhones.has(digits)) continue;
+      seenPhones.add(digits);
+
+      const cleanId =
+        typeof raw.id === "string" && raw.id.trim()
+          ? raw.id.trim().slice(0, 80)
+          : `${digits}-${cleanGuests.length}`;
+      const cleanName = typeof raw.name === "string" ? raw.name.trim().slice(0, 140) : "";
+      const rawEmail = typeof raw.email === "string" ? raw.email.trim().slice(0, 160) : "";
+      const cleanEmail = rawEmail && emailRegex.test(rawEmail) ? rawEmail : "";
+      const rawSeats = Number(raw.partySize);
+      const cleanPartySize =
+        Number.isFinite(rawSeats) && rawSeats >= 1 ? Math.min(12, Math.round(rawSeats)) : 1;
+
+      cleanGuests.push({
+        id: cleanId,
+        name: cleanName,
+        phone: rawPhone.startsWith("+") ? `+${digits}` : `+${digits}`,
+        email: cleanEmail,
+        partySize: cleanPartySize,
+      });
+    }
+
+    const validGuestIds = new Set(cleanGuests.map((g) => g.id));
+    const cleanSentIds: string[] = Array.isArray(sentIds)
+      ? Array.from(
+          new Set(
+            sentIds
+              .filter((id: unknown): id is string => typeof id === "string" && validGuestIds.has(id))
+              .slice(0, 500)
+          )
+        )
+      : [];
+
+    const cleanTemplate =
+      typeof template === "string" ? template.slice(0, 2000) : "";
+
+    const updatedAt = new Date().toISOString();
+    try {
+      writeTextRemindersStore({
+        guests: cleanGuests,
+        sentIds: cleanSentIds,
+        template: cleanTemplate,
+        updatedAt,
+      });
+
+      const invitedEntries = cleanGuests
+        .filter((g) => g.email)
+        .map((g) => ({ email: g.email, name: g.name, partySize: g.partySize }));
+      if (invitedEntries.length > 0) {
+        saveInvitedParties(invitedEntries);
+      }
+
+      return res.status(200).json({
+        success: true,
+        guestCount: cleanGuests.length,
+        updatedAt,
+      });
+    } catch (err) {
+      console.error("Failed to save text reminders store:", err);
+      return res.status(500).json({ success: false, message: "Unable to save text list right now." });
     }
   });
 

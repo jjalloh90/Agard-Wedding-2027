@@ -880,9 +880,12 @@ export default function SaveTheDateSender() {
 
         {activeTab === 'text' ? (
           <TextReminders
+            passcode={passcode}
             websiteUrl={websiteUrl}
             availabilityDeadline={availabilityDeadline}
             availabilityResponses={availabilityResponses}
+            onRefreshResponses={() => void fetchAvailabilityResponses(passcode)}
+            refreshingResponses={loadingResponses}
           />
         ) : (
           <>

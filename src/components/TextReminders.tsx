@@ -15,6 +15,9 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Share2,
+  Cloud,
+  RefreshCw,
+  ArrowDown,
 } from 'lucide-react';
 
 const FLYER_IMAGE_PATH = '/assets/aistudio/IMG_1284_cd807af0.jpeg';
@@ -35,9 +38,12 @@ interface AvailabilitySummaryItem {
 }
 
 interface TextRemindersProps {
+  passcode: string;
   websiteUrl: string;
   availabilityDeadline: string;
   availabilityResponses: AvailabilitySummaryItem[];
+  onRefreshResponses?: () => void;
+  refreshingResponses?: boolean;
 }
 
 const STORAGE_GUESTS_KEY = 'agard_text_reminders_guests_v1';
@@ -246,12 +252,8 @@ function parseTextGuestInput(raw: string): {
 function buildSmsHref(phone: string, body: string): string {
   const cleanedPhone = phone.replace(/[^\d+]/g, '');
   const encodedBody = encodeURIComponent(body);
-  // iOS & macOS use '&body=' while Android supports '?body='
-  const isApple =
-    typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod|Macintosh/i.test(navigator.userAgent);
-  const separator = isApple ? '&' : '?';
-  return `sms:${cleanedPhone}${separator}body=${encodedBody}`;
+  // Using '?&body=' works reliably across macOS Messages, iOS Messages, and Android SMS
+  return `sms:${cleanedPhone}?&body=${encodedBody}`;
 }
 
 function buildWhatsAppHref(phone: string, body: string): string {
@@ -260,9 +262,12 @@ function buildWhatsAppHref(phone: string, body: string): string {
 }
 
 export default function TextReminders({
+  passcode,
   websiteUrl,
   availabilityDeadline,
   availabilityResponses,
+  onRefreshResponses,
+  refreshingResponses = false,
 }: TextRemindersProps) {
   const [guests, setGuests] = useState<TextGuest[]>(() => {
     try {
@@ -300,6 +305,9 @@ export default function TextReminders({
     return DEFAULT_TEMPLATE;
   });
 
+  const [syncState, setSyncState] = useState<'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const [hasLoadedFromServer, setHasLoadedFromServer] = useState(false);
+
   const [rawInput, setRawInput] = useState('');
   const [parseFeedback, setParseFeedback] = useState<{
     added: number;
@@ -313,7 +321,9 @@ export default function TextReminders({
   const [manualSeats, setManualSeats] = useState(1);
   const [manualError, setManualError] = useState('');
 
-  const [filterMode, setFilterMode] = useState<'all' | 'unsent' | 'unanswered' | 'replied'>('unsent');
+  const [filterMode, setFilterMode] = useState<
+    'needs_reminder' | 'unanswered' | 'replied' | 'sent' | 'all'
+  >('needs_reminder');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
@@ -327,8 +337,107 @@ export default function TextReminders({
   const [testFeedback, setTestFeedback] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const queueSectionRef = useRef<HTMLDivElement | null>(null);
   const cachedFlyerFileRef = useRef<File | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const skipNextAutoSaveRef = useRef(true);
+  const initialLocalStateRef = useRef({ guests, sentIds, template });
 
+  const persistToServer = async (
+    nextGuests: TextGuest[],
+    nextSentIds: string[],
+    nextTemplate: string
+  ) => {
+    if (!passcode) return;
+    setSyncState('saving');
+    try {
+      const res = await fetch('/api/save-the-dates/text-reminders/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          passcode,
+          guests: nextGuests,
+          sentIds: nextSentIds,
+          template: nextTemplate,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setSyncState('saved');
+      } else {
+        setSyncState('error');
+      }
+    } catch {
+      setSyncState('error');
+    }
+  };
+
+  // Load synced guest list from the website server on mount (enables MacBook upload -> iPhone texting)
+  useEffect(() => {
+    if (!passcode) return;
+    let cancelled = false;
+
+    const loadFromServer = async () => {
+      setSyncState('loading');
+      try {
+        const res = await fetch('/api/save-the-dates/text-reminders/load', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+
+        if (!res.ok || !data.success) {
+          setSyncState('error');
+          setHasLoadedFromServer(true);
+          skipNextAutoSaveRef.current = false;
+          return;
+        }
+
+        const serverGuests: TextGuest[] = Array.isArray(data.guests) ? data.guests : [];
+        const serverSentIds: string[] = Array.isArray(data.sentIds) ? data.sentIds : [];
+        const serverTemplate: string =
+          typeof data.template === 'string' && data.template.trim() ? data.template : '';
+
+        if (serverGuests.length > 0 || serverTemplate) {
+          skipNextAutoSaveRef.current = true;
+          setGuests(serverGuests);
+          setSentIds(serverSentIds);
+          if (serverTemplate) setTemplate(serverTemplate);
+          setSyncState('saved');
+          setHasLoadedFromServer(true);
+        } else if (initialLocalStateRef.current.guests.length > 0) {
+          // One-time auto-migration: push existing browser-only list up to the website server
+          setHasLoadedFromServer(true);
+          skipNextAutoSaveRef.current = false;
+          await persistToServer(
+            initialLocalStateRef.current.guests,
+            initialLocalStateRef.current.sentIds,
+            initialLocalStateRef.current.template
+          );
+        } else {
+          setSyncState('saved');
+          setHasLoadedFromServer(true);
+          skipNextAutoSaveRef.current = false;
+        }
+      } catch {
+        if (!cancelled) {
+          setSyncState('error');
+          setHasLoadedFromServer(true);
+          skipNextAutoSaveRef.current = false;
+        }
+      }
+    };
+
+    void loadFromServer();
+    return () => {
+      cancelled = true;
+    };
+  }, [passcode]);
+
+  // Keep localStorage mirrored as an offline backup
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_GUESTS_KEY, JSON.stringify(guests));
@@ -352,6 +461,28 @@ export default function TextReminders({
       // Ignore quota errors
     }
   }, [template]);
+
+  // Auto-save changes back to the website server (debounced briefly for smooth typing)
+  useEffect(() => {
+    if (!hasLoadedFromServer || !passcode) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      void persistToServer(guests, sentIds, template);
+    }, 400);
+
+    return () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, [guests, sentIds, template, hasLoadedFromServer, passcode]);
 
   const cleanWebsiteUrl = useMemo(() => {
     const trimmed = websiteUrl.trim().replace(/\/+$/, '');
@@ -545,7 +676,15 @@ export default function TextReminders({
   };
 
   const markSent = (id: string) => {
-    setSentIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    if (sentIds.includes(id)) return;
+    const nextSentIds = [...sentIds, id];
+    setSentIds(nextSentIds);
+    // Flush immediately with keepalive so switching to iPhone Messages still saves progress
+    if (hasLoadedFromServer && passcode) {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      skipNextAutoSaveRef.current = true;
+      void persistToServer(guests, nextSentIds, template);
+    }
   };
 
   const toggleSent = (id: string) => {
@@ -692,9 +831,12 @@ export default function TextReminders({
   const filteredGuests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return guests.filter((g) => {
-      if (filterMode === 'unsent' && sentSet.has(g.id)) return false;
-      if (filterMode === 'unanswered' && hasGuestReplied(g)) return false;
-      if (filterMode === 'replied' && !hasGuestReplied(g)) return false;
+      const replied = hasGuestReplied(g);
+      const sent = sentSet.has(g.id);
+      if (filterMode === 'needs_reminder' && (replied || sent)) return false;
+      if (filterMode === 'unanswered' && replied) return false;
+      if (filterMode === 'replied' && !replied) return false;
+      if (filterMode === 'sent' && !sent) return false;
       if (q) {
         const hay = `${g.name} ${g.phone} ${g.email}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -705,6 +847,7 @@ export default function TextReminders({
 
   const textedCount = guests.filter((g) => sentSet.has(g.id)).length;
   const repliedCount = guests.filter((g) => hasGuestReplied(g)).length;
+  const needsReminderCount = guests.filter((g) => !hasGuestReplied(g) && !sentSet.has(g.id)).length;
   const previewGuest: TextGuest = guests[0] || {
     id: 'preview',
     name: 'John & Jane Smith',
@@ -713,30 +856,69 @@ export default function TextReminders({
     partySize: 2,
   };
 
+  const scrollToQueue = () => {
+    queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
     <div className="col-span-full space-y-10">
       {/* Intro Callout */}
       <div className="border-2 border-ink bg-cream p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-5">
-        <div className="space-y-1.5 max-w-2xl">
-          <div className="flex items-center gap-2 text-xs uppercase tracking-[0.2em] font-display font-bold text-[#8A6B2F]">
-            <Smartphone size={16} className="text-burgundy shrink-0" />
-            <span>Direct From Your Phone or MacBook · 100% Free</span>
+        <div className="space-y-2 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-3 text-xs uppercase tracking-[0.2em] font-display font-bold text-[#8A6B2F]">
+            <span className="inline-flex items-center gap-2">
+              <Smartphone size={16} className="text-burgundy shrink-0" />
+              <span>Synced Across MacBook &amp; iPhone · 100% Free</span>
+            </span>
+            {syncState === 'error' ? (
+              <button
+                type="button"
+                onClick={() => void persistToServer(guests, sentIds, template)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-white border border-burgundy text-[11px] font-sans font-semibold normal-case tracking-normal text-burgundy hover:bg-burgundy hover:text-white transition-colors cursor-pointer"
+              >
+                <Cloud size={12} className="shrink-0" />
+                Saved locally · tap to retry sync
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-white border border-ink/20 text-[11px] font-sans font-semibold normal-case tracking-normal text-ink/80">
+                <Cloud size={12} className="text-burgundy shrink-0" />
+                {syncState === 'loading'
+                  ? 'Loading saved list...'
+                  : syncState === 'saving'
+                  ? 'Saving to website...'
+                  : 'Saved on website · ready on your phone'}
+              </span>
+            )}
           </div>
           <h2 className="text-2xl sm:text-3xl font-serif text-ink uppercase">
             Text Message Reminder Studio
           </h2>
           <p className="font-sans text-sm sm:text-base text-ink/80 leading-relaxed">
-            Upload your guest phone numbers once, customize your reminder text, and tap <strong>Send Text</strong> (or <strong>WhatsApp</strong>) for each guest. Every message opens pre-filled in your Messages app from your own number with their personal link locked to their reserved seat count.
+            Upload your guest list once on your computer — it stays saved right here on the website. Then open <strong>{cleanWebsiteUrl.replace(/^https?:\/\//i, '')}/save-the-dates</strong> on your phone and tap <strong>Send Text</strong> down the <strong>Needs Reminder</strong> list (guests who already replied are automatically filtered out).
           </p>
+          {guests.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={scrollToQueue}
+                className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] bg-burgundy text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-ink transition-colors cursor-pointer"
+              >
+                <ArrowDown size={14} />
+                <span>Jump to Reminder Queue ({needsReminderCount} Left to Text)</span>
+              </button>
+            </div>
+          )}
         </div>
-        <div className="bg-white border border-ink/20 px-5 py-4 text-center shrink-0">
+        <div className="bg-white border border-ink/20 px-5 py-4 text-center shrink-0 min-w-[165px]">
           <p className="text-xs uppercase tracking-wider font-display font-bold text-ink/60 mb-1">
-            Progress
+            Needs Reminder
           </p>
           <p className="text-3xl font-serif text-burgundy tabular-nums">
-            {textedCount} <span className="text-lg text-ink/50">/ {guests.length}</span>
+            {needsReminderCount} <span className="text-lg text-ink/50">/ {guests.length}</span>
           </p>
-          <p className="text-xs font-sans text-ink/65">guests texted</p>
+          <p className="text-xs font-sans text-ink/65">
+            {repliedCount} replied · {textedCount} texted
+          </p>
         </div>
       </div>
 
@@ -808,6 +990,12 @@ export default function TextReminders({
               {normalizedTestPhone ? (
                 <a
                   href={testSmsHref}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(testBody).catch(() => {});
+                    setTestFeedback(
+                      'Opening your Messages app with the text pre-filled — just press Send! (The message is also copied to your clipboard in case you want to paste it directly.)'
+                    );
+                  }}
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-gold text-ink text-xs font-display font-black uppercase tracking-wider hover:bg-white transition-colors"
                 >
                   <MessageSquare size={14} />
@@ -1112,7 +1300,7 @@ export default function TextReminders({
       </div>
 
       {/* Step 3: Tap-to-Text Guest Queue */}
-      <div className="border-2 border-ink bg-white p-6 sm:p-8 space-y-6">
+      <div ref={queueSectionRef} className="border-2 border-ink bg-white p-6 sm:p-8 space-y-6 scroll-mt-24">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-ink/15 pb-5">
           <div>
             <span className="text-xs font-display font-black uppercase tracking-[0.35em] text-burgundy block mb-1">
@@ -1125,6 +1313,17 @@ export default function TextReminders({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {onRefreshResponses && (
+              <button
+                type="button"
+                onClick={onRefreshResponses}
+                disabled={refreshingResponses}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] border border-ink bg-white text-xs font-sans font-semibold uppercase tracking-wider hover:bg-cream transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw size={13} className={refreshingResponses ? 'animate-spin' : ''} />
+                <span>{refreshingResponses ? 'Refreshing...' : 'Refresh Replies'}</span>
+              </button>
+            )}
             {textedCount > 0 && (
               <button
                 type="button"
@@ -1156,14 +1355,21 @@ export default function TextReminders({
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               {[
-                { key: 'unsent' as const, label: `Not Yet Texted (${guests.length - textedCount})` },
+                {
+                  key: 'needs_reminder' as const,
+                  label: `Needs Reminder (${needsReminderCount})`,
+                },
                 {
                   key: 'unanswered' as const,
-                  label: `Haven't Replied Yet (${guests.length - repliedCount})`,
+                  label: `Haven't Replied (${guests.length - repliedCount})`,
                 },
                 {
                   key: 'replied' as const,
                   label: `Already Replied (${repliedCount})`,
+                },
+                {
+                  key: 'sent' as const,
+                  label: `Texted (${textedCount})`,
                 },
                 { key: 'all' as const, label: `All (${guests.length})` },
               ].map((tab) => (
@@ -1211,14 +1417,25 @@ export default function TextReminders({
         {/* Guest Cards */}
         {guests.length === 0 ? (
           <div className="py-10 px-4 text-center border border-dashed border-ink/25 bg-cream/60 font-sans">
-            <p className="text-base text-ink/75 mb-1">No phone contacts uploaded yet.</p>
+            <p className="text-base text-ink/75 mb-1">
+              {syncState === 'loading' ? 'Loading your saved contact list...' : 'No phone contacts uploaded yet.'}
+            </p>
             <p className="text-sm text-ink/55">
-              Upload your CSV or paste phone numbers above—your list stays saved on this device so you can text guests in batches anytime.
+              Upload your CSV once on your computer—your list saves to the website automatically so you can open this page on your phone and tap to text.
             </p>
           </div>
         ) : filteredGuests.length === 0 ? (
           <div className="py-8 px-4 text-center border border-ink/15 bg-cream/50 font-sans text-sm text-ink/70">
-            No guests match this filter. Switch to <strong>All ({guests.length})</strong> to view everyone.
+            {filterMode === 'needs_reminder' ? (
+              <>
+                Everyone who hasn&apos;t replied has already been texted! Switch to{' '}
+                <strong>Already Replied ({repliedCount})</strong> or <strong>All ({guests.length})</strong> to review everyone.
+              </>
+            ) : (
+              <>
+                No guests match this filter. Switch to <strong>All ({guests.length})</strong> to view everyone.
+              </>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-ink/15 border border-ink/15">
