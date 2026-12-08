@@ -13,7 +13,11 @@ import {
   Users,
   Smartphone,
   ExternalLink,
+  Image as ImageIcon,
+  Share2,
 } from 'lucide-react';
+
+const FLYER_IMAGE_PATH = '/assets/aistudio/IMG_1284_cd807af0.jpeg';
 
 export interface TextGuest {
   id: string;
@@ -311,8 +315,12 @@ export default function TextReminders({
   const [filterMode, setFilterMode] = useState<'all' | 'unsent' | 'unanswered'>('unsent');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<string>('');
+  const [copiedFlyer, setCopiedFlyer] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cachedFlyerFileRef = useRef<File | null>(null);
 
   useEffect(() => {
     try {
@@ -518,6 +526,113 @@ export default function TextReminders({
     setTimeout(() => {
       setCopiedId((cur) => (cur === guest.id ? null : cur));
     }, 2000);
+  };
+
+  const getFlyerFile = async (): Promise<File | null> => {
+    if (cachedFlyerFileRef.current) return cachedFlyerFileRef.current;
+    try {
+      const res = await fetch(FLYER_IMAGE_PATH);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      const file = new File([blob], 'Jenneba-and-Troy-Save-the-Date.jpg', {
+        type: 'image/jpeg',
+      });
+      cachedFlyerFileRef.current = file;
+      return file;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleDownloadFlyer = () => {
+    const link = document.createElement('a');
+    link.href = FLYER_IMAGE_PATH;
+    link.setAttribute('download', 'Jenneba-and-Troy-Save-the-Date.jpg');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleCopyFlyerImage = async () => {
+    setShareFeedback('');
+    try {
+      const img = new window.Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to load flyer'));
+        img.src = FLYER_IMAGE_PATH;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('No canvas context');
+      ctx.drawImage(img, 0, 0);
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      if (pngBlob && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+        setCopiedFlyer(true);
+        setTimeout(() => setCopiedFlyer(false), 2500);
+        return;
+      }
+      handleDownloadFlyer();
+      setShareFeedback('Flyer downloaded so you can drop it straight into your message.');
+    } catch {
+      handleDownloadFlyer();
+      setShareFeedback('Flyer downloaded so you can drop it straight into your message.');
+    }
+  };
+
+  const handleShareWithFlyer = async (guest: TextGuest) => {
+    setShareFeedback('');
+    setSharingId(guest.id);
+    const body = buildPersonalizedMessage(guest);
+    const displayPhone = formatDisplayPhone(guest.phone);
+
+    try {
+      const flyerFile = await getFlyerFile();
+      if (
+        flyerFile &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function'
+      ) {
+        const shareData: ShareData = {
+          files: [flyerFile],
+          title: 'Save the Date — Jenneba & Troy',
+          text: body,
+        };
+        const canShareFiles =
+          typeof navigator.canShare === 'function' ? navigator.canShare({ files: [flyerFile] }) : true;
+
+        if (canShareFiles) {
+          await navigator.share(shareData);
+          markSent(guest.id);
+          return;
+        }
+      }
+
+      // Desktop / non-file-share fallback: copy message + download flyer & guide user
+      await navigator.clipboard.writeText(body).catch(() => {});
+      handleDownloadFlyer();
+      setShareFeedback(
+        `Copied ${guest.name || displayPhone}'s message and downloaded the flyer — paste the message into Messages for ${displayPhone} and attach the flyer (or use "Send Text" directly, which shows the flyer automatically in the link preview!).`
+      );
+      markSent(guest.id);
+    } catch (err: unknown) {
+      // Ignore user cancelling native share sheet
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      await navigator.clipboard.writeText(body).catch(() => {});
+      setShareFeedback(
+        `Copied ${guest.name || displayPhone}'s message to your clipboard. Use "Send Text" to open Messages directly—the link automatically displays the flyer preview.`
+      );
+    } finally {
+      setSharingId(null);
+    }
   };
 
   const updateGuestSeats = (id: string, partySize: number) => {
@@ -764,13 +879,57 @@ export default function TextReminders({
             </p>
           </div>
 
-          {/* Live SMS Bubble Preview */}
-          <div className="border-t border-ink/15 pt-5 space-y-2">
-            <p className="text-xs uppercase tracking-wider font-display font-bold text-[#8A6B2F]">
-              Live Preview (for {previewGuest.name || 'First Guest'})
-            </p>
-            <div className="bg-cream border border-ink/20 p-4 font-sans text-sm text-ink whitespace-pre-wrap break-words leading-relaxed">
-              {buildPersonalizedMessage(previewGuest)}
+          {/* Save the Date Flyer Attachment & Live Preview */}
+          <div className="border-t border-ink/15 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs uppercase tracking-wider font-display font-bold text-[#8A6B2F] flex items-center gap-1.5">
+                  <ImageIcon size={14} className="text-burgundy" />
+                  <span>Save the Date Flyer + Text Preview</span>
+                </p>
+                <p className="text-xs font-sans text-ink/65 mt-0.5">
+                  Preview for {previewGuest.name || 'First Guest'} · Link automatically shows the flyer in iMessage, Android &amp; WhatsApp
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyFlyerImage()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] border border-ink/30 bg-cream text-xs font-sans font-semibold hover:border-burgundy hover:text-burgundy transition-colors cursor-pointer"
+                >
+                  {copiedFlyer ? <Check size={13} className="text-green-700" /> : <Copy size={13} />}
+                  <span>{copiedFlyer ? 'Flyer Copied' : 'Copy Flyer'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadFlyer}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] border border-ink/30 bg-white text-xs font-sans font-semibold hover:border-burgundy hover:text-burgundy transition-colors cursor-pointer"
+                >
+                  <Download size={13} />
+                  <span>Save Flyer</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-cream border border-ink/20 p-4 space-y-3">
+              <div className="max-w-[240px] mx-auto border border-gold bg-white p-1.5 shadow-sm">
+                <img
+                  src={FLYER_IMAGE_PATH}
+                  alt="Save the Date Flyer — Jenneba & Troy, September 11, 2027"
+                  className="w-full h-auto block"
+                />
+                <div className="pt-2 px-1 text-left">
+                  <p className="text-[11px] font-sans font-bold text-ink truncate">
+                    Save the Date: Jenneba &amp; Troy | September 11, 2027
+                  </p>
+                  <p className="text-[10px] font-sans text-ink/60 truncate">
+                    {cleanWebsiteUrl.replace(/^https?:\/\//i, '')}
+                  </p>
+                </div>
+              </div>
+              <div className="bg-white border border-ink/15 p-3.5 font-sans text-sm text-ink whitespace-pre-wrap break-words leading-relaxed">
+                {buildPersonalizedMessage(previewGuest)}
+              </div>
             </div>
           </div>
         </div>
@@ -856,6 +1015,19 @@ export default function TextReminders({
           </div>
         )}
 
+        {shareFeedback && (
+          <div className="p-4 bg-cream border border-burgundy font-sans text-sm text-ink leading-relaxed flex items-start justify-between gap-3">
+            <span>{shareFeedback}</span>
+            <button
+              type="button"
+              onClick={() => setShareFeedback('')}
+              className="text-xs font-semibold uppercase tracking-wider text-burgundy hover:underline shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Guest Cards */}
         {guests.length === 0 ? (
           <div className="py-10 px-4 text-center border border-dashed border-ink/25 bg-cream/60 font-sans">
@@ -937,6 +1109,16 @@ export default function TextReminders({
                       <MessageSquare size={14} />
                       <span>Send Text</span>
                     </a>
+
+                    <button
+                      type="button"
+                      disabled={sharingId === guest.id}
+                      onClick={() => void handleShareWithFlyer(guest)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border-2 border-burgundy bg-cream text-burgundy text-xs font-display font-bold uppercase tracking-wider hover:bg-burgundy hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <Share2 size={13} />
+                      <span>{sharingId === guest.id ? 'Opening...' : 'Text w/ Flyer'}</span>
+                    </button>
 
                     <a
                       href={whatsappHref}
