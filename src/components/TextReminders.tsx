@@ -319,6 +319,12 @@ export default function TextReminders({
   const [shareFeedback, setShareFeedback] = useState<string>('');
   const [copiedFlyer, setCopiedFlyer] = useState(false);
 
+  const [testName, setTestName] = useState('Jenneba & Troy');
+  const [testPhone, setTestPhone] = useState('');
+  const [testSeats, setTestSeats] = useState(2);
+  const [testCopied, setTestCopied] = useState(false);
+  const [testFeedback, setTestFeedback] = useState('');
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cachedFlyerFileRef = useRef<File | null>(null);
 
@@ -586,11 +592,16 @@ export default function TextReminders({
     }
   };
 
-  const handleShareWithFlyer = async (guest: TextGuest) => {
-    setShareFeedback('');
+  const handleShareWithFlyer = async (guest: TextGuest, isTest = false) => {
+    if (isTest) {
+      setTestFeedback('');
+    } else {
+      setShareFeedback('');
+    }
     setSharingId(guest.id);
     const body = buildPersonalizedMessage(guest);
     const displayPhone = formatDisplayPhone(guest.phone);
+    const setNotice = isTest ? setTestFeedback : setShareFeedback;
 
     try {
       const flyerFile = await getFlyerFile();
@@ -609,7 +620,7 @@ export default function TextReminders({
 
         if (canShareFiles) {
           await navigator.share(shareData);
-          markSent(guest.id);
+          if (!isTest) markSent(guest.id);
           return;
         }
       }
@@ -617,17 +628,17 @@ export default function TextReminders({
       // Desktop / non-file-share fallback: copy message + download flyer & guide user
       await navigator.clipboard.writeText(body).catch(() => {});
       handleDownloadFlyer();
-      setShareFeedback(
+      setNotice(
         `Copied ${guest.name || displayPhone}'s message and downloaded the flyer — paste the message into Messages for ${displayPhone} and attach the flyer (or use "Send Text" directly, which shows the flyer automatically in the link preview!).`
       );
-      markSent(guest.id);
+      if (!isTest) markSent(guest.id);
     } catch (err: unknown) {
       // Ignore user cancelling native share sheet
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
       await navigator.clipboard.writeText(body).catch(() => {});
-      setShareFeedback(
+      setNotice(
         `Copied ${guest.name || displayPhone}'s message to your clipboard. Use "Send Text" to open Messages directly—the link automatically displays the flyer preview.`
       );
     } finally {
@@ -932,6 +943,136 @@ export default function TextReminders({
               </div>
             </div>
           </div>
+
+          {/* Send a Test Text First */}
+          {(() => {
+            const normalizedTestPhone = normalizePhoneDigits(testPhone);
+            const testGuest: TextGuest = {
+              id: 'test-guest',
+              name: testName.trim() || 'Test Guest',
+              phone: normalizedTestPhone,
+              email: '',
+              partySize: testSeats,
+            };
+            const testBody = buildPersonalizedMessage(testGuest);
+            const testSmsHref = normalizedTestPhone ? buildSmsHref(normalizedTestPhone, testBody) : '';
+            const testWhatsappHref = normalizedTestPhone
+              ? buildWhatsAppHref(normalizedTestPhone, testBody)
+              : '';
+
+            return (
+              <div className="border-2 border-ink bg-burgundy text-white p-5 sm:p-6 space-y-4 font-sans">
+                <div>
+                  <p className="text-xs font-display font-bold uppercase tracking-[0.25em] text-gold mb-1">
+                    Test Before Sending
+                  </p>
+                  <p className="text-sm text-white/90 leading-relaxed">
+                    Enter your own (or Troy&apos;s) phone number to send yourself a test text first—this won&apos;t add anything to your guest list.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    value={testName}
+                    onChange={(e) => setTestName(e.target.value)}
+                    placeholder="Test Name"
+                    className="px-3 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
+                  />
+                  <input
+                    type="tel"
+                    value={testPhone}
+                    onChange={(e) => {
+                      setTestPhone(e.target.value);
+                      setTestFeedback('');
+                    }}
+                    placeholder="Your phone (e.g. 240-383-9238)"
+                    className="px-3 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
+                  />
+                  <select
+                    value={testSeats}
+                    onChange={(e) => setTestSeats(parseInt(e.target.value, 10))}
+                    aria-label="Test reserved seats"
+                    className="px-3 py-2.5 min-h-[44px] bg-white text-ink text-sm outline-none"
+                  >
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n} {n === 1 ? 'Seat' : 'Seats'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap gap-2.5">
+                  {normalizedTestPhone ? (
+                    <a
+                      href={testSmsHref}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-gold text-ink text-xs font-display font-black uppercase tracking-wider hover:bg-white transition-colors"
+                    >
+                      <MessageSquare size={14} />
+                      <span>Send Test Text</span>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setTestFeedback('Enter a valid 10-digit phone number above to open a test text.')}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-gold/50 text-ink text-xs font-display font-black uppercase tracking-wider cursor-pointer"
+                    >
+                      <MessageSquare size={14} />
+                      <span>Send Test Text</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={sharingId === 'test-guest'}
+                    onClick={() => {
+                      if (!normalizedTestPhone) {
+                        setTestFeedback('Enter a valid 10-digit phone number above first.');
+                        return;
+                      }
+                      void handleShareWithFlyer(testGuest, true);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border border-gold bg-transparent text-gold text-xs font-display font-bold uppercase tracking-wider hover:bg-gold hover:text-ink transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    <Share2 size={13} />
+                    <span>{sharingId === 'test-guest' ? 'Opening...' : 'Test w/ Flyer'}</span>
+                  </button>
+
+                  {normalizedTestPhone && (
+                    <a
+                      href={testWhatsappHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border border-white/40 text-white text-xs font-display font-bold uppercase tracking-wider hover:bg-white/10 transition-colors"
+                    >
+                      <span>WhatsApp</span>
+                      <ExternalLink size={13} />
+                    </a>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(testBody);
+                      setTestCopied(true);
+                      setTimeout(() => setTestCopied(false), 2000);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] border border-white/40 text-white text-xs font-sans font-semibold uppercase tracking-wider hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    {testCopied ? <Check size={13} className="text-gold" /> : <Copy size={13} />}
+                    <span>{testCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+
+                {testFeedback && (
+                  <p className="text-xs text-gold bg-black/25 border border-gold/40 p-3 leading-relaxed">
+                    {testFeedback}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
